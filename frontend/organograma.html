@@ -207,6 +207,9 @@
 
     <div class="secao-titulo" id="rede-titulo" style="display:none">Rede profunda</div>
     <div id="rede-lista"></div>
+
+    <div class="secao-titulo" id="opcoes-titulo" style="display:none">Opções da investigação</div>
+    <div id="opcoes-lista"></div>
   </aside>
 
   <main id="graph">
@@ -349,7 +352,40 @@
       atualizarDominios(grafo.empresas || []);
       atualizarRegularidade(grafo.empresas || []);
       atualizarRedeProfunda(grafo.rede_profunda);
+      atualizarOpcoes(dados.execution);
       desenharGrafo(grafo);
+    }
+
+    // Opções escolhidas na investigação (parâmetros da execução).
+    function atualizarOpcoes(execution) {
+      const titulo = document.getElementById("opcoes-titulo");
+      const lista = document.getElementById("opcoes-lista");
+      lista.textContent = "";
+      const par = (execution || {}).parameters;
+      if (!par) { titulo.style.display = "none"; return; }
+      titulo.style.display = "";
+
+      const simNao = v => v ? "sim" : "não";
+      const linhas = [
+        ["Profundidade da rede", par.profundidade_rede > 0 ? `${par.profundidade_rede} nível(is)` : "desligada"],
+        ["Orçamento de consultas pagas", par.profundidade_rede > 0 && !par.somente_gratis ? par.orcamento_consultas : "—"],
+        ["100% gratuito", simNao(par.somente_gratis)],
+        ["Aprofundar rede (SCPs)", simNao(par.aprofundar) + (par.aprofundar ? ` (limite ${par.limite_aprofundamento})` : "")],
+        ["Certidões via API", simNao(par.api_certidoes)],
+        ["Certidões em PDF", par.certidoes_pdf ?? 0],
+        ["Banco (cache/cruzamento)", simNao(par.usar_banco)],
+        ["Replay determinístico", simNao(par.replay)],
+      ];
+      const div = document.createElement("div");
+      div.className = "alerta";
+      linhas.forEach(([rotulo, valor]) => {
+        const l = document.createElement("div");
+        l.style.cssText = "font-size:11.5px;display:flex;justify-content:space-between;gap:10px";
+        const a = document.createElement("span"); a.style.color = "var(--muted)"; a.textContent = rotulo;
+        const b = document.createElement("b"); b.textContent = String(valor);
+        l.append(a, b); div.appendChild(l);
+      });
+      lista.appendChild(div);
     }
 
     // Resumo da expansão recursiva (níveis, custo, conexões indiretas).
