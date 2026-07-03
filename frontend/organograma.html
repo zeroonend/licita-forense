@@ -217,6 +217,7 @@
       <button id="btn-zin" title="Aproximar">＋</button>
       <button id="btn-zout" title="Afastar">－</button>
       <button id="btn-labels" title="Mostrar/ocultar nomes das empresas externas">A Rótulos</button>
+      <button id="btn-json" title="Baixar o JSON completo desta investigação">⬇ JSON</button>
     </div>
     <div class="legenda">
       <div class="item"><span class="dot" style="background:var(--empresa)"></span> Empresa licitante</div>
@@ -298,6 +299,21 @@
     document.getElementById("btn-labels").onclick = () =>
       document.body.classList.toggle("show-ext-labels");
 
+    document.getElementById("btn-json").onclick = () => {
+      if (!dadosAtuais) { alert("Nenhuma investigação carregada."); return; }
+      const lic = dadosAtuais.licitacao || {};
+      const ex = dadosAtuais.execution || {};
+      const nome = "organograma_" +
+        ((lic.numero || ex.id || "investigacao").replace(/[^\w.-]+/g, "-")) + ".json";
+      const blob = new Blob([JSON.stringify(dadosAtuais, null, 2)],
+                            { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = nome;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+
     document.getElementById("upload-area").addEventListener("click", () =>
       document.getElementById("file-input").click());
 
@@ -316,7 +332,10 @@
       reader.readAsText(file);
     });
 
+    let dadosAtuais = null;  // artefato carregado — usado pelo "Baixar JSON"
+
     function render(dados) {
+      dadosAtuais = dados;
       const grafo = dados.grafo || dados;
       const score = dados.score || {};
 
