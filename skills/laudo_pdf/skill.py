@@ -59,6 +59,7 @@ def gerar_pdf(artefato: dict, caminho_saida: str = None) -> str:
     _regularidade_fiscal(pdf, empresas)
     _lista_alertas(pdf, empresas, score.get("alertas", []))
     _rede_aprofundada(pdf, grafo)
+    _rede_profunda(pdf, grafo)
     _texto_laudo(pdf, laudo.get("text", ""))
     _rodape(pdf, ex)
 
@@ -207,6 +208,41 @@ def _lista_alertas(pdf, empresas, alertas):
     pdf.ln(1)
 
 
+def _rede_profunda(pdf, grafo):
+    """Resumo da expansão recursiva (1-5 níveis) + conexões indiretas achadas."""
+    rede = grafo.get("rede_profunda") or {}
+    if not rede.get("profundidade"):
+        return
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, _s("Rede societária em profundidade"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Helvetica", "", 9)
+
+    por_nivel = {}
+    for e in (rede.get("empresas") or {}).values():
+        if e.get("nivel", 0) > 0:
+            por_nivel[e["nivel"]] = por_nivel.get(e["nivel"], 0) + 1
+    niveis = ", ".join(f"nível {n}: {q} empresa(s)" for n, q in sorted(por_nivel.items()))
+    pdf.multi_cell(0, 5, _s(
+        f"Expansão recursiva com profundidade {rede['profundidade']} — "
+        f"{len(rede.get('pessoas') or {})} pessoa(s) mapeada(s); {niveis or 'sem empresas novas'}. "
+        f"Consultas pagas: {rede.get('consultas_pagas', 0)}/{rede.get('orcamento', 0)}"
+        + (" (expansão truncada no orçamento)." if rede.get("truncado") else ".")))
+    pdf.ln(1)
+
+    indiretas = [c for c in rede.get("conexoes_indiretas", []) if (c.get("saltos") or 0) >= 6]
+    if indiretas:
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(*COR_VINCULO)
+        pdf.cell(0, 5, _s(f"Conexões indiretas entre licitantes ({len(indiretas)}):"),
+                 new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 8.5)
+        for cx in indiretas[:10]:
+            pdf.multi_cell(0, 4.5, _s(
+                f"- {cx['saltos']} saltos: " + " > ".join(cx.get("caminho", []))))
+    pdf.ln(2)
+
+
 def _rede_aprofundada(pdf, grafo):
     """
     2º nível: empresas externas dos sócios dos licitantes. Mostrado como texto
@@ -300,7 +336,7 @@ def _rodape(pdf, ex):
 
 def _s(txt) -> str:
     """Torna o texto seguro para as fontes core (latin-1) do fpdf2."""
-    repl = {"—": "-", "–": "-", "…": "...", "•": "-", "·": "-",
+    repl = {"—": "-", "–": "-", "…": "...", "•": "-", "·": "-", "→": ">",
             "’": "'", "‘": "'", "“": '"', "”": '"', " ": " "}
     t = str(txt if txt is not None else "")
     for k, v in repl.items():

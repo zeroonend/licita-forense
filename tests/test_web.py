@@ -83,7 +83,8 @@ def test_upload_rejeita_nao_pdf(cliente):
 
 def test_upload_dispara_job_e_indexa(cliente, monkeypatch):
     # pipeline falso: grava no banco e devolve o id, sem tocar em LLM/APIs.
-    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None, api_certidoes=False):
+    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
+                      api_certidoes=False, profundidade=0, orcamento=120):
         eid = "job-exec-1"
         conn = db.conectar()
         try:
@@ -113,7 +114,8 @@ def test_upload_dispara_job_e_indexa(cliente, monkeypatch):
 def test_upload_com_certidoes_passa_caminhos(cliente, monkeypatch):
     capturado = {}
 
-    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None, api_certidoes=False):
+    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
+                      api_certidoes=False, profundidade=0, orcamento=120):
         capturado["certidoes"] = list(certidoes_pdfs or [])
         return "exec-cert"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -140,7 +142,8 @@ def test_upload_com_certidoes_passa_caminhos(cliente, monkeypatch):
 def test_upload_repassa_flag_api_certidoes(cliente, monkeypatch):
     capturado = {}
 
-    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None, api_certidoes=False):
+    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
+                      api_certidoes=False, profundidade=0, orcamento=120):
         capturado["api"] = api_certidoes
         return "exec-api"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -154,6 +157,29 @@ def test_upload_repassa_flag_api_certidoes(cliente, monkeypatch):
             break
         time.sleep(0.1)
     assert capturado["api"] is True
+
+
+def test_upload_repassa_profundidade_e_orcamento(cliente, monkeypatch):
+    capturado = {}
+
+    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
+                      api_certidoes=False, profundidade=0, orcamento=120):
+        capturado["prof"] = profundidade
+        capturado["orc"] = orcamento
+        return "exec-prof"
+    monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
+
+    r = cliente.post("/api/investigacoes",
+                     data={"profundidade": "7", "orcamento": "80"},  # 7 → clampa em 5
+                     files={"arquivo": ("e.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")})
+    assert r.status_code == 200
+    assert r.json()["profundidade"] == 5
+    job_id = r.json()["job_id"]
+    for _ in range(40):
+        if cliente.get(f"/api/jobs/{job_id}").json()["status"] in ("concluido", "erro"):
+            break
+        time.sleep(0.1)
+    assert capturado["prof"] == 5 and capturado["orc"] == 80
 
 
 def test_artefato_e_laudo_pdf(cliente, tmp_path):

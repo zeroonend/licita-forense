@@ -98,6 +98,68 @@ def test_uf_empresa_campo_e_fallback():
     assert om._uf_empresa({}) is None
 
 
+# ---------------------------------------------------------- expansão recursiva
+def _rede_fake(monkeypatch):
+    """
+    Cenário: ALFA e BETA (licitantes) não compartilham nada direto, mas se
+    conectam via cadeia: ALFA → P1 → INTER1 → P2 → INTER2 → P3 → BETA? Não —
+    para o teste, P2 (sócio de INTER1, nível 2) também é sócio de BETA... A
+    cadeia montada abaixo dá 6 saltos: ALFA→P1→INTER1→P2→INTER2→P3→BETA.
+    """
+    reversa = {
+        "P1": [{"cnpj": "33333333", "razao_social": "INTER1", "qualificacao": "Sócio"}],
+        "P2": [{"cnpj": "44444444", "razao_social": "INTER2", "qualificacao": "Sócio"}],
+        "P3": [{"cnpj": "22222222", "razao_social": "BETA", "qualificacao": "Sócio"}],
+    }
+    fichas = {
+        "33333333": {"razao_social": "INTER1", "fonte": "brasilapi",
+                     "qsa": [{"nome_socio": "P2", "cpf_cnpj_socio": "***2**"}]},
+        "44444444": {"razao_social": "INTER2", "fonte": "brasilapi",
+                     "qsa": [{"nome_socio": "P3", "cpf_cnpj_socio": "***3**"}]},
+    }
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: reversa.get(nome, []))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False:
+                        (fichas[cnpj[:8]], False))
+    return [
+        {"cnpj": "11111111000111", "razao_social": "ALFA",
+         "qsa": [{"nome_socio": "P1", "cpf_cnpj_socio": "***1**"}]},
+        {"cnpj": "22222222000122", "razao_social": "BETA",
+         "qsa": [{"nome_socio": "P9", "cpf_cnpj_socio": "***9**"}]},
+    ]
+
+
+def test_expandir_rede_niveis_e_conexao_indireta(monkeypatch):
+    dados = _rede_fake(monkeypatch)
+    rede = om.expandir_rede(dados, profundidade=3, orcamento=50)
+    # níveis atribuídos: P1/P9 nível 1; INTER1 nível 1; P2 nível 2; INTER2 nível 2; P3 nível 3
+    assert rede["pessoas"]["***1**|P1"]["nivel"] == 1
+    assert rede["empresas"]["33333333"]["nivel"] == 1
+    assert rede["pessoas"]["***2**|P2"]["nivel"] == 2
+    assert rede["empresas"]["44444444"]["nivel"] == 2
+    # conexão indireta ALFA↔BETA em 6 saltos, com o caminho nomeado
+    cx = [c for c in rede["conexoes_indiretas"] if c["saltos"] == 6]
+    assert cx and set(cx[0]["par_nomes"]) == {"ALFA", "BETA"}
+    assert "INTER1" in cx[0]["caminho"] and "INTER2" in cx[0]["caminho"]
+
+
+def test_expandir_rede_respeita_orcamento(monkeypatch):
+    dados = _rede_fake(monkeypatch)
+    rede = om.expandir_rede(dados, profundidade=5, orcamento=1)
+    assert rede["truncado"] is True
+    assert rede["consultas_pagas"] <= 2  # 1 reversa + no máx. a em curso
+
+
+def test_investigar_com_profundidade_alimenta_compat(monkeypatch):
+    # a expansão recursiva deve preencher expansao_socios (nível 1) p/ o grafo atual
+    dados = _rede_fake(monkeypatch)
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50)
+    nivel1 = {c: p for c, p in rede["pessoas"].items() if p["nivel"] == 1}
+    assert "***1**|P1" in nivel1
+    assert any(r == "33333333" for r in nivel1["***1**|P1"]["empresas"])
+
+
 def test_construir_grafo_completa_cnpj_das_externas():
     dados = [{"cnpj": "11111111000111", "qsa": []}]
     expansao = {"x|FULANO": [{"cnpj": "37083255", "razao_social": "BRAIN CARE"}]}
@@ -107,7 +169,7 @@ def test_construir_grafo_completa_cnpj_das_externas():
 
 def test_aprofundar_rede_apenas_scp_e_limite(monkeypatch):
     # Evita rede: consultar_cnpj devolve QSA fake com a fonte conforme SCP/normal.
-    def fake_consultar(cnpj, razao_social=None):
+    def fake_consultar(cnpj, razao_social=None, preferir_gratis=False):
         scp = "SCP" in (razao_social or "").upper().split()
         return {"razao_social": razao_social, "qsa": [], "fonte": "brasilapi" if scp else "cnpja"}
     monkeypatch.setattr(om, "consultar_cnpj", fake_consultar)

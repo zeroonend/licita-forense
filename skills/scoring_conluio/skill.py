@@ -7,7 +7,7 @@ import re
 import unicodedata
 from datetime import datetime
 
-RULESET_VERSION = "scoring_conluio.v6"  # + vencedor com regularidade fiscal irregular
+RULESET_VERSION = "scoring_conluio.v7"  # + conexão indireta via rede profunda (6+ saltos)
 JANELA_ABERTURA_DIAS = 90    # aberturas dentro desta janela são consideradas próximas
 LIMIAR_COBERTURA = 0.005     # lances com diferença relativa <= 0.5% → lance de cobertura
 PASSO_REDONDO = 1000         # valor "redondo" = múltiplo de R$ 1.000 sem centavos
@@ -46,6 +46,7 @@ PESOS = {
     "socio_administrador_em_comum": 45,
     "socio_em_comum": 35,
     "vencedor_irregular": 30,
+    "conexao_indireta": 15,
     "rede_externa_compartilhada": 25,
     "mesmo_dono_dominio": 25,
     "ponte_externa_aprofundada": 20,
@@ -365,6 +366,24 @@ def calcular_score(grafo: dict) -> dict:
                 "empresas": [emp.get("cnpj", "")],
             })
             score += PESOS["vencedor_irregular"]
+
+    # Regra 12: Conexão indireta entre licitantes via rede profunda — caminhos de
+    # 6+ saltos (licitante→sócio→empresa→sócio→empresa→sócio→licitante), que só a
+    # expansão recursiva encontra. 4 saltos já é coberto por rede_externa_compartilhada.
+    rede = grafo.get("rede_profunda") or {}
+    for cx in rede.get("conexoes_indiretas", []):
+        if (cx.get("saltos") or 0) < 6:
+            continue
+        nomes = cx.get("par_nomes") or cx.get("par") or []
+        caminho = " → ".join(cx.get("caminho", []))
+        alertas.append({
+            "tipo": "conexao_indireta",
+            "peso": PESOS["conexao_indireta"],
+            "descricao": (f"Conexão indireta ({cx['saltos']} saltos) entre "
+                          f"{' e '.join(nomes)} via: {caminho}"),
+            "empresas": cx.get("par", []),
+        })
+        score += PESOS["conexao_indireta"]
 
     # Classificação usa o score bruto (aditivo); score_geral é normalizado a 0–100
     # para exibição, mas score_bruto preserva o valor real para auditoria.
