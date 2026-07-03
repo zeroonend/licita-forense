@@ -49,6 +49,11 @@ pip install -r requirements.txt
 python orquestrador/main.py <caminho_do_pdf> [--aprofundar] [--frontend] [--pdf] [--banco] [--api-certidoes]
 ```
 
+`--gratis` roda a investigação em modo **100% gratuito**: fichas só pela
+BrasilAPI e sem busca reversa (CPF → empresas, que é paga). A rede ainda expande
+pelos elos societários PJ; alcance menor, custo zero. No painel é o checkbox
+"100% gratuito".
+
 `--api-certidoes` busca a regularidade fiscal de cada licitante via Infosimples
 (requer `INFOSIMPLES_TOKEN`). No painel web, o mesmo está no checkbox
 "Buscar certidões automaticamente". Sem token/sem PDF, a etapa é pulada.

@@ -23,10 +23,12 @@ def buscar_empresas_do_socio(nome: str, cpf_parcial: str = None) -> list:
     cpf_parcial: CPF mascarado do QSA (ex.: "***620791**") — usado para filtrar
     homônimos pelos 6 dígitos centrais. Opcional.
     Retorna lista de dicts {cnpj (raiz), razao_social, qualificacao, data_entrada}.
+    Em FALHA (rate limit, rede) retorna None — o chamador distingue de "sem
+    empresas" ([]) para não contabilizar a falha no orçamento de consultas.
     """
     if not CNPJA_KEY:
         print("      [busca reversa indisponível: CNPJA_API_KEY não configurada]")
-        return []
+        return None
 
     headers = {"Authorization": CNPJA_KEY}
     params = {"name.in": nome}
@@ -35,7 +37,7 @@ def buscar_empresas_do_socio(nome: str, cpf_parcial: str = None) -> list:
         data, _ = cache.http_get(f"{CNPJA_BASE}/person", headers=headers, params=params)
     except Exception as e:
         print(f"      [busca reversa falhou para {nome}: {e}]")
-        return []
+        return None
 
     return _extrair_empresas(data, cpf_parcial)
 

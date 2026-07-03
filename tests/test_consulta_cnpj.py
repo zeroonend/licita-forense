@@ -44,3 +44,21 @@ def test_roteamento_normal_cai_para_brasilapi_em_falha(monkeypatch):
     r = cc.consultar_cnpj("00000000000191", razao_social="NORMAL")
     assert ordem == ["cnpja", "brasilapi"]
     assert r["fonte"] == "brasilapi"
+
+
+def test_somente_gratis_usa_apenas_brasilapi(monkeypatch):
+    chamadas = []
+    def fake_get(url, headers=None, params=None, timeout=15):
+        chamadas.append(url)
+        return ({"cnpj": "00000000000191", "razao_social": "X", "qsa": []}, 200)
+    monkeypatch.setattr(cc.cache, "http_get", fake_get)
+    r = cc.consultar_cnpj("00000000000191", razao_social="NORMAL", somente_gratis=True)
+    assert r["fonte"] == "brasilapi"
+    assert all("brasilapi" in u for u in chamadas)   # nunca tocou a CNPJá
+
+
+def test_corrigir_texto_mojibake():
+    assert cc._corrigir_texto("SÃ³cio-Administrador") == "Sócio-Administrador"
+    assert cc._corrigir_texto("Sociedade AnÃ´nima") == "Sociedade Anônima"
+    assert cc._corrigir_texto("Sócio") == "Sócio"          # texto já correto não muda
+    assert cc._corrigir_texto({"q": ["GestÃ£o"]}) == {"q": ["Gestão"]}

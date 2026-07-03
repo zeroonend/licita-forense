@@ -91,6 +91,97 @@ def test_enriquecer_certidoes_via_api(monkeypatch):
     assert dados[0]["regularidade_fiscal"]["regular"] is False
 
 
+def test_expandir_rede_socio_pj_vira_ficha_sem_reversa(monkeypatch):
+    # Sócio PJ (CNPJ no QSA) deve virar empresa (ficha grátis), nunca busca reversa.
+    chamadas_reversa = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: chamadas_reversa.append(nome) or [])
+    fichadas = []
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        fichadas.append(cnpj) or ({"razao_social": razao, "fonte": "brasilapi",
+                                                   "qsa": []}, False))
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "HOLDING XYZ LTDA", "cpf_cnpj_socio": "99999999000199"},
+        {"nome_socio": "FULANO", "cpf_cnpj_socio": "***1**"},
+    ]}]
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50)
+    assert "HOLDING XYZ LTDA" not in chamadas_reversa    # PJ não vai à reversa
+    assert "FULANO" in chamadas_reversa                  # PF vai
+    assert "99999999" in rede["empresas"]                # PJ virou empresa fichada
+    assert "99999999000199" in fichadas
+    assert rede["consultas_pagas"] == 1                  # só a reversa do FULANO
+
+
+def test_expandir_rede_falha_reversa_nao_conta_orcamento(monkeypatch):
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: None)   # tudo falha (rate limit)
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "P1", "cpf_cnpj_socio": "***1**"},
+        {"nome_socio": "P2", "cpf_cnpj_socio": "***2**"},
+    ]}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=10)
+    assert rede["consultas_pagas"] == 0
+    assert rede["falhas_reversa"] == 2
+    assert rede["truncado"] is False
+
+
+def test_expandir_rede_prioriza_hubs(monkeypatch):
+    # HUB é sócio de ALFA e BETA (2 empresas); UNICO só de ALFA — HUB vai primeiro.
+    ordem = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: ordem.append(nome) or [])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [
+        {"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+            {"nome_socio": "UNICO", "cpf_cnpj_socio": "***1**"},
+            {"nome_socio": "HUB", "cpf_cnpj_socio": "***9**"}]},
+        {"cnpj": "22222222000122", "razao_social": "BETA", "qsa": [
+            {"nome_socio": "HUB", "cpf_cnpj_socio": "***9**"}]},
+    ]
+    om.expandir_rede(dados, profundidade=1, orcamento=50)
+    assert ordem[0] == "HUB"
+
+
+def test_expandir_rede_somente_gratis_pula_reversa(monkeypatch):
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: (_ for _ in ()).throw(
+                            AssertionError("não deveria chamar reversa")))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        ({"razao_social": razao, "fonte": "brasilapi",
+                          "qsa": [{"nome_socio": "SOCIO PJ2", "cpf_cnpj_socio": "***7**"}]}, False))
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "HOLDING PJ LTDA", "cpf_cnpj_socio": "88888888000188"},
+        {"nome_socio": "PESSOA FISICA", "cpf_cnpj_socio": "***5**"},
+    ]}]
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50, somente_gratis=True)
+    assert rede["consultas_pagas"] == 0
+    assert rede["somente_gratis"] is True
+    assert "88888888" in rede["empresas"]     # expansão seguiu pelo elo PJ (grátis)
+
+
+def test_expandir_rede_pula_qsa_gigante(monkeypatch):
+    # Empresa nível 1 com QSA > MAX_QSA_EXPANSAO não gera pessoas novas.
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None:
+                        [{"cnpj": "33333333", "razao_social": "POOL GIGANTE"}])
+    qsa_gigante = [{"nome_socio": f"S{i}", "cpf_cnpj_socio": f"***{i:03d}**"}
+                   for i in range(om.MAX_QSA_EXPANSAO + 5)]
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        ({"razao_social": razao, "fonte": "brasilapi", "qsa": qsa_gigante}, False))
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "P1", "cpf_cnpj_socio": "***1**"}]}]
+    rede = om.expandir_rede(dados, profundidade=3, orcamento=200)
+    # nível 2 pararia na POOL GIGANTE: nenhum dos S0..S34 entra na rede
+    assert not any(p["nome"].startswith("S") for p in rede["pessoas"].values())
+
+
 def test_uf_empresa_campo_e_fallback():
     assert om._uf_empresa({"uf": "go"}) == "GO"
     assert om._uf_empresa({"endereco": "Rua X, 10, Goiânia, GO"}) == "GO"
@@ -120,8 +211,9 @@ def _rede_fake(monkeypatch):
     monkeypatch.setattr(om, "buscar_empresas_do_socio",
                         lambda nome, cpf_parcial=None: reversa.get(nome, []))
     monkeypatch.setattr(om, "_cnpj_com_cache",
-                        lambda conn, cnpj, razao, preferir_gratis=False:
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
                         (fichas[cnpj[:8]], False))
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
     return [
         {"cnpj": "11111111000111", "razao_social": "ALFA",
          "qsa": [{"nome_socio": "P1", "cpf_cnpj_socio": "***1**"}]},
@@ -169,7 +261,7 @@ def test_construir_grafo_completa_cnpj_das_externas():
 
 def test_aprofundar_rede_apenas_scp_e_limite(monkeypatch):
     # Evita rede: consultar_cnpj devolve QSA fake com a fonte conforme SCP/normal.
-    def fake_consultar(cnpj, razao_social=None, preferir_gratis=False):
+    def fake_consultar(cnpj, razao_social=None, preferir_gratis=False, somente_gratis=False):
         scp = "SCP" in (razao_social or "").upper().split()
         return {"razao_social": razao_social, "qsa": [], "fonte": "brasilapi" if scp else "cnpja"}
     monkeypatch.setattr(om, "consultar_cnpj", fake_consultar)

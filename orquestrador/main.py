@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import json
+import time
 import uuid
 import hashlib
 import datetime
@@ -45,7 +46,8 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
                gravar_cache: bool = False, replay_store: dict = None,
                usar_banco: bool = False, nome_original: str = None,
                certidoes_pdfs: list = None, api_certidoes: bool = False,
-               profundidade: int = 0, orcamento_consultas: int = 120) -> dict:
+               profundidade: int = 0, orcamento_consultas: int = 120,
+               somente_gratis: bool = False) -> dict:
     """
     Pipeline completo de investigação.
     Retorna um artefato `investigation_result.v1` (schema versionado, com
@@ -104,7 +106,8 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
             })
             print(f"      → [sem CNPJ] {empresa.get('razao_social', 'N/A')}")
             continue
-        dados, do_cache = _cnpj_com_cache(conn, cnpj, empresa.get("razao_social"))
+        dados, do_cache = _cnpj_com_cache(conn, cnpj, empresa.get("razao_social"),
+                                          somente_gratis=somente_gratis)
         dados["lance"] = empresa.get("lance")
         dados["resultado"] = empresa.get("resultado")
         dados_empresas.append(dados)
@@ -122,8 +125,11 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
     rede = None
     if profundidade and profundidade >= 1:
         print(f"\n[3/5] Expandindo rede societária recursiva "
-              f"({profundidade} nível(is), orçamento {orcamento_consultas} consultas)...")
-        rede = expandir_rede(dados_empresas, profundidade, orcamento_consultas, conn=conn)
+              f"({profundidade} nível(is), "
+              + ("100% gratuito" if somente_gratis
+                 else f"orçamento {orcamento_consultas} consultas") + ")...")
+        rede = expandir_rede(dados_empresas, profundidade, orcamento_consultas,
+                             conn=conn, somente_gratis=somente_gratis)
         # Compatibilidade: o nível 1 alimenta as estruturas que o grafo, o
         # scoring e o cruzamento já usam (expansao_socios / aprofundamento).
         expansao_socios = {}
@@ -147,6 +153,13 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
         if rede["truncado"]:
             warnings.append(f"Expansão da rede truncada no orçamento "
                             f"({rede['consultas_pagas']}/{rede['orcamento']} consultas pagas).")
+        if rede.get("falhas_reversa"):
+            warnings.append(f"{rede['falhas_reversa']} busca(s) reversa(s) falharam "
+                            f"(provável rate limit) — não contadas no orçamento.")
+    elif somente_gratis:
+        print("\n[3/5] Modo 100% gratuito — busca reversa (paga) pulada.")
+        expansao_socios = {}
+        grafo = construir_grafo(dados_empresas, expansao_socios)
     else:
         print("\n[3/5] Investigando sócios (busca reversa)...")
         expansao_socios = investigar_socios(dados_empresas)
@@ -185,6 +198,7 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
                 "limite_aprofundamento": limite_aprofundamento,
                 "profundidade_rede": profundidade or 0,
                 "orcamento_consultas": orcamento_consultas,
+                "somente_gratis": somente_gratis,
                 "replay": replay_store is not None,
             },
             "external_calls": cache.registros(),
@@ -229,7 +243,8 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
     return artefato
 
 
-def _cnpj_com_cache(conn, cnpj: str, razao_social: str, preferir_gratis: bool = False):
+def _cnpj_com_cache(conn, cnpj: str, razao_social: str, preferir_gratis: bool = False,
+                    somente_gratis: bool = False):
     """
     Consulta a empresa usando o banco como cache persistente quando disponível.
     Retorna (dados, veio_do_cache). Dados de empresa são fatos estáveis; lance e
@@ -239,7 +254,8 @@ def _cnpj_com_cache(conn, cnpj: str, razao_social: str, preferir_gratis: bool = 
         cacheado = db.empresa_cacheada(conn, cnpj, CACHE_MAX_IDADE_DIAS)
         if cacheado is not None:
             return dict(cacheado), True
-    dados = consultar_cnpj(cnpj, razao_social=razao_social, preferir_gratis=preferir_gratis)
+    dados = consultar_cnpj(cnpj, razao_social=razao_social,
+                           preferir_gratis=preferir_gratis, somente_gratis=somente_gratis)
     if conn is not None:
         db.salvar_empresa(conn, cnpj, dados)
     return dados, False
@@ -315,7 +331,7 @@ def investigar_socios(dados_empresas: list) -> dict:
             if not nome or chave in expansao:
                 continue
             externas = buscar_empresas_do_socio(nome=nome, cpf_parcial=cpf)
-            expansao[chave] = externas
+            expansao[chave] = externas if externas is not None else []
             print(f"      → {nome}: {len(externas)} empresa(s) vinculada(s)")
     return expansao
 
@@ -324,23 +340,29 @@ def investigar_socios(dados_empresas: list) -> dict:
 # além do orçamento de consultas pagas — BrasilAPI é grátis mas não é infinita).
 MAX_EMPRESAS_REDE = 500
 MAX_PESSOAS_REDE = 800
+# QSA acima disto (cooperativas/pooling médico com 70-180 sócios) é baixo sinal:
+# não vale gastar reversa em cada sócio; a empresa continua no grafo pelo elo.
+MAX_QSA_EXPANSAO = 30
+# Pausa entre buscas reversas — a CNPJá limita disparos em sequência.
+PAUSA_REVERSA = 0.4
 
 
 def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
-                  conn=None) -> dict:
+                  conn=None, somente_gratis: bool = False) -> dict:
     """
     Expansão recursiva da rede societária, em níveis alternados pessoa/empresa:
 
-      nível N = sócios (CPF) das empresas descobertas no nível N-1
-                → busca reversa → empresas vinculadas a esses CPFs (fichadas).
-
-    Nível 1 equivale ao comportamento atual (sócios dos licitantes + suas
-    empresas); níveis 2..5 repetem o passo sobre as empresas recém-descobertas.
+      nível N = sócios das empresas descobertas no nível N-1
+                → busca reversa (CPF) e fichas (PJ) → empresas vinculadas.
 
     Custos: fichas de empresa via BrasilAPI (grátis) com CNPJá só de fallback;
-    a busca reversa (CPF → empresas) é CNPJá (paga) e consome `orcamento`.
-    Cache do banco (90 dias) não consome orçamento. Dedup global por raiz de
-    CNPJ e por chave de pessoa; para ao esgotar orçamento ou tetos (truncado).
+    sócios PJ (CNPJ no QSA) viram ficha direta — grátis, nunca busca reversa.
+    A busca reversa (CPF → empresas) é CNPJá (paga): consome `orcamento` apenas
+    quando SUCEDE (falha por rate limit não conta e vira `falhas_reversa`), e é
+    priorizada para os hubs (pessoas em 2+ empresas primeiro). Com
+    `somente_gratis=True`, a reversa é pulada e a expansão segue apenas pelos
+    elos PJ + fichas BrasilAPI — custo zero, alcance menor.
+    Dedup global por raiz de CNPJ e chave de pessoa; para no orçamento/tetos.
 
     Retorna a rede completa + conexões indiretas entre licitantes (caminhos no
     grafo pessoa↔empresa; `saltos` = nº de arestas do caminho).
@@ -349,6 +371,7 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
     pessoas = {}    # chave → {nome, cpf, nivel, empresas: {raiz: qualificacao}}
     empresas = {}   # raiz → {cnpj, razao_social, nivel, fonte, qsa}
     consultas_pagas = 0
+    falhas_reversa = 0
     truncado = False
 
     raizes_licitantes = {}
@@ -363,51 +386,77 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
 
     fronteira = list(raizes_licitantes)  # empresas cujo QSA vira o próximo nível
     for nivel in range(1, profundidade + 1):
-        # 1) Pessoas novas no QSA da fronteira (grátis — QSA já veio na ficha).
+        # 1) Sócios novos no QSA da fronteira (grátis — QSA já veio na ficha).
+        #    PF entra na fila de reversa; PJ vira empresa nova (ficha direta).
         pessoas_novas = []
+        empresas_novas = []
         for raiz in fronteira:
-            for s in empresas[raiz].get("qsa", []) or []:
+            qsa = empresas[raiz].get("qsa") or []
+            if len(qsa) > MAX_QSA_EXPANSAO and raiz not in raizes_licitantes:
+                print(f"      [QSA de {empresas[raiz]['razao_social'] or raiz} tem "
+                      f"{len(qsa)} sócios — expansão pulada (baixo sinal)]")
+                continue
+            for s in qsa:
                 nome = s.get("nome_socio", "")
                 if not nome:
                     continue
+                doc = _so_dig(s.get("cpf_cnpj_socio"))
                 chave = f"{s.get('cpf_cnpj_socio', '')}|{nome.upper()}"
-                if chave in pessoas:
-                    pessoas[chave]["empresas"].setdefault(raiz, s.get("qualificacao", ""))
-                    continue
-                if len(pessoas) >= MAX_PESSOAS_REDE:
-                    truncado = True
-                    break
-                pessoas[chave] = {"nome": nome, "cpf": s.get("cpf_cnpj_socio", ""),
-                                  "nivel": nivel,
-                                  "empresas": {raiz: s.get("qualificacao", "")}}
-                pessoas_novas.append(chave)
+                p = pessoas.get(chave)
+                if p is None:
+                    if len(pessoas) >= MAX_PESSOAS_REDE:
+                        truncado = True
+                        break
+                    p = pessoas[chave] = {"nome": nome,
+                                          "cpf": s.get("cpf_cnpj_socio", ""),
+                                          "nivel": nivel, "empresas": {}}
+                    if len(doc) != 14:          # PJ não entra na fila de reversa
+                        pessoas_novas.append(chave)
+                p["empresas"].setdefault(raiz, s.get("qualificacao", ""))
+                if len(doc) == 14:
+                    # Sócio PJ: o elo empresa↔PJ entra no grafo e a PJ vira
+                    # empresa nova para ficha gratuita — nunca busca reversa.
+                    p["pj"] = True
+                    raiz_pj = doc[:8]
+                    p["empresas"].setdefault(raiz_pj, "PJ")
+                    if raiz_pj not in empresas and len(empresas) < MAX_EMPRESAS_REDE:
+                        empresas[raiz_pj] = {"cnpj": doc, "razao_social": nome,
+                                             "nivel": nivel, "fonte": None, "qsa": None}
+                        empresas_novas.append(raiz_pj)
 
-        if not pessoas_novas or truncado:
+        if truncado or (not pessoas_novas and not empresas_novas):
             break
 
-        # 2) Busca reversa (paga) de cada pessoa nova → empresas vinculadas.
-        empresas_novas = []
-        for chave in pessoas_novas:
-            if consultas_pagas >= orcamento:
-                truncado = True
-                break
-            p = pessoas[chave]
-            consultas_pagas += 1
-            externas = buscar_empresas_do_socio(nome=p["nome"], cpf_parcial=p["cpf"])
-            for ext in externas:
-                raiz = _so_dig(ext.get("cnpj"))[:8]
-                if not raiz:
-                    continue
-                p["empresas"].setdefault(raiz, ext.get("qualificacao", ""))
-                if raiz in empresas:
-                    continue
-                if len(empresas) >= MAX_EMPRESAS_REDE:
+        # 2) Busca reversa (paga) — hubs primeiro: quem já aparece em mais
+        #    empresas tem mais chance de revelar conexão entre licitantes.
+        pessoas_novas.sort(key=lambda c: len(pessoas[c]["empresas"]), reverse=True)
+        if not somente_gratis:
+            for chave in pessoas_novas:
+                if consultas_pagas >= orcamento:
                     truncado = True
                     break
-                empresas[raiz] = {"cnpj": _cnpj_matriz(raiz),
-                                  "razao_social": ext.get("razao_social", ""),
-                                  "nivel": nivel, "fonte": None, "qsa": None}
-                empresas_novas.append(raiz)
+                p = pessoas[chave]
+                externas = buscar_empresas_do_socio(nome=p["nome"], cpf_parcial=p["cpf"])
+                if externas is None:            # falha (rate limit/rede): não conta
+                    falhas_reversa += 1
+                    time.sleep(PAUSA_REVERSA * 4)
+                    continue
+                consultas_pagas += 1
+                time.sleep(PAUSA_REVERSA)
+                for ext in externas:
+                    raiz = _so_dig(ext.get("cnpj"))[:8]
+                    if not raiz:
+                        continue
+                    p["empresas"].setdefault(raiz, ext.get("qualificacao", ""))
+                    if raiz in empresas:
+                        continue
+                    if len(empresas) >= MAX_EMPRESAS_REDE:
+                        truncado = True
+                        break
+                    empresas[raiz] = {"cnpj": _cnpj_matriz(raiz),
+                                      "razao_social": ext.get("razao_social", ""),
+                                      "nivel": nivel, "fonte": None, "qsa": None}
+                    empresas_novas.append(raiz)
 
         # 3) Ficha (QSA) das empresas novas — grátis-primeiro (BrasilAPI).
         #    Sem a ficha, o nível seguinte não tem sócios para continuar.
@@ -417,7 +466,8 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                 try:
                     dados, do_cache = _cnpj_com_cache(conn, info["cnpj"],
                                                       info["razao_social"],
-                                                      preferir_gratis=True)
+                                                      preferir_gratis=True,
+                                                      somente_gratis=somente_gratis)
                 except Exception as e:  # noqa: BLE001 — best-effort por empresa
                     print(f"      [ficha falhou para {info['cnpj']}: {e}]")
                     continue
@@ -430,9 +480,9 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                         truncado = True
                         break
 
-        n_emp = len(empresas_novas)
         print(f"      → nível {nivel}: +{len(pessoas_novas)} pessoa(s), "
-              f"+{n_emp} empresa(s) | {consultas_pagas}/{orcamento} consultas pagas")
+              f"+{len(empresas_novas)} empresa(s) | {consultas_pagas}/{orcamento} "
+              f"consultas pagas" + (f" | {falhas_reversa} falha(s)" if falhas_reversa else ""))
         fronteira = [r for r in empresas_novas if empresas[r].get("qsa")]
         if truncado or not fronteira:
             break
@@ -441,7 +491,8 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
     if truncado:
         print(f"      [expansão truncada — orçamento/tetos atingidos]")
     return {"profundidade": profundidade, "orcamento": orcamento,
-            "consultas_pagas": consultas_pagas, "truncado": truncado,
+            "consultas_pagas": consultas_pagas, "falhas_reversa": falhas_reversa,
+            "somente_gratis": somente_gratis, "truncado": truncado,
             "pessoas": pessoas, "empresas": empresas,
             "conexoes_indiretas": conexoes}
 
@@ -747,6 +798,7 @@ if __name__ == "__main__":
     pdf = "--pdf" in sys.argv
     usar_banco = "--banco" in sys.argv
     api_certidoes = "--api-certidoes" in sys.argv
+    somente_gratis = "--gratis" in sys.argv
     profundidade = 0
     orcamento = 120
     for a in sys.argv[1:]:
@@ -757,11 +809,12 @@ if __name__ == "__main__":
     if not args:
         print("Uso: python orquestrador/main.py <caminho_do_pdf> "
               "[--aprofundar] [--frontend] [--gravar-cache] [--pdf] [--banco] "
-              "[--api-certidoes] [--profundidade=N] [--orcamento=N]")
+              "[--api-certidoes] [--profundidade=N] [--orcamento=N] [--gratis]")
         sys.exit(1)
     resultado = investigar(args[0], aprofundar=aprofundar, gravar_cache=gravar_cache,
                            usar_banco=usar_banco, api_certidoes=api_certidoes,
-                           profundidade=profundidade, orcamento_consultas=orcamento)
+                           profundidade=profundidade, orcamento_consultas=orcamento,
+                           somente_gratis=somente_gratis)
     ex = resultado["execution"]
     print(f"\n=== EXECUÇÃO {ex['id']} ({ex['status']}) ===")
     print(f"PDF sha256: {ex['input_pdf_sha256'][:16]}... | extrator: {ex['components']['extractor_model']}"

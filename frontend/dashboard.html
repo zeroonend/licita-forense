@@ -280,6 +280,10 @@
                  style="width:72px;background:var(--surface-2);color:var(--ink);border:1px solid var(--border);border-radius:7px;padding:5px 8px;font-size:13px">
         </label>
         <label class="opcao">
+          <input type="checkbox" id="gratis">
+          100% gratuito <span class="sub">(sem consultas pagas — sem busca reversa por CPF)</span>
+        </label>
+        <label class="opcao">
           <input type="checkbox" id="api-certidoes">
           Buscar certidões pela API <span class="sub">(Infosimples — requer token)</span>
         </label>
@@ -408,6 +412,7 @@
       fd.append("api_certidoes", $("#api-certidoes").checked);
       fd.append("profundidade", $("#profundidade").value);
       fd.append("orcamento", $("#orcamento").value || 120);
+      fd.append("somente_gratis", $("#gratis").checked);
       for (const c of arquivosCertidoes) fd.append("certidoes", c);
       $("#enviar").disabled = true;
       setStatus("Enviando…", true);
@@ -523,9 +528,12 @@
     $("#enviar").addEventListener("click", enviar);
     $("#recarregar-cruz").addEventListener("click", carregarCruzamento);
     $("#min").addEventListener("change", carregarCruzamento);
-    $("#profundidade").addEventListener("change", e => {
-      $("#opt-orcamento").style.display = e.target.value === "0" ? "none" : "";
-    });
+    const ajustarOrcamento = () => {
+      const liga = $("#profundidade").value !== "0" && !$("#gratis").checked;
+      $("#opt-orcamento").style.display = liga ? "" : "none";
+    };
+    $("#profundidade").addEventListener("change", ajustarOrcamento);
+    $("#gratis").addEventListener("change", ajustarOrcamento);
     carregarTudo();
   </script>
 </body>
