@@ -84,7 +84,7 @@ def test_upload_rejeita_nao_pdf(cliente):
 def test_upload_dispara_job_e_indexa(cliente, monkeypatch):
     # pipeline falso: grava no banco e devolve o id, sem tocar em LLM/APIs.
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
         eid = "job-exec-1"
         conn = db.conectar()
         try:
@@ -115,7 +115,7 @@ def test_upload_com_certidoes_passa_caminhos(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
         capturado["certidoes"] = list(certidoes_pdfs or [])
         return "exec-cert"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -143,7 +143,7 @@ def test_upload_repassa_flag_api_certidoes(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
         capturado["api"] = api_certidoes
         return "exec-api"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -163,7 +163,7 @@ def test_upload_repassa_profundidade_e_orcamento(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
         capturado["prof"] = profundidade
         capturado["orc"] = orcamento
         return "exec-prof"

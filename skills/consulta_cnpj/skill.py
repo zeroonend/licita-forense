@@ -20,7 +20,8 @@ BRASILAPI_BASE = "https://brasilapi.com.br/api/cnpj/v1"
 _RE_SCP = re.compile(r"\bSCP\b", re.IGNORECASE)
 
 
-def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = False) -> dict:
+def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = False,
+                   somente_gratis: bool = False) -> dict:
     """
     Consulta dados de uma empresa pelo CNPJ.
 
@@ -28,8 +29,13 @@ def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = 
     Com `preferir_gratis=True` (ou razão social indicando SCP), inverte a ordem:
     BrasilAPI (grátis) primeiro, CNPJá apenas como fallback — usado na expansão
     recursiva da rede, onde o volume de fichas é grande.
+    Com `somente_gratis=True`, usa APENAS a BrasilAPI (zero custo, sem fallback
+    pago) — a BrasilAPI não traz e-mail, então as regras de domínio não disparam.
     """
     cnpj_limpo = _limpar_cnpj(cnpj)
+
+    if somente_gratis:
+        return _consultar_brasilapi(cnpj_limpo)
 
     if preferir_gratis or _e_scp(razao_social):
         if _e_scp(razao_social):
@@ -61,12 +67,32 @@ def _consultar_cnpja(cnpj: str) -> dict:
         raise RuntimeError("CNPJA_API_KEY não configurada (verifique o .env)")
     headers = {"Authorization": CNPJA_KEY}
     data, _ = cache.http_get(f"{CNPJA_BASE}/office/{cnpj}", headers=headers)
-    return _normalizar_cnpja(data)
+    return _corrigir_texto(_normalizar_cnpja(data))
 
 
 def _consultar_brasilapi(cnpj: str) -> dict:
     data, _ = cache.http_get(f"{BRASILAPI_BASE}/{cnpj}")
-    return _normalizar_brasilapi(data)
+    return _corrigir_texto(_normalizar_brasilapi(data))
+
+
+def _corrigir_texto(obj):
+    """
+    Conserta mojibake (UTF-8 lido como latin-1: 'SÃ³cio' → 'Sócio') que algumas
+    fontes devolvem, recursivamente em dicts/listas. Best-effort: se a
+    reconversão falhar, mantém o texto original.
+    """
+    if isinstance(obj, str):
+        if "Ã" not in obj and "Â" not in obj:
+            return obj
+        try:
+            return obj.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return obj
+    if isinstance(obj, list):
+        return [_corrigir_texto(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _corrigir_texto(v) for k, v in obj.items()}
+    return obj
 
 
 def _normalizar_cnpja(data: dict) -> dict:

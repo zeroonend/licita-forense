@@ -45,7 +45,8 @@ _jobs_lock = threading.Lock()
 # ------------------------------------------------------------- pipeline (job)
 def executar_pipeline(caminho_pdf: str, aprofundar: bool, nome_original: str = None,
                       certidoes_pdfs: list = None, api_certidoes: bool = False,
-                      profundidade: int = 0, orcamento: int = 120) -> str:
+                      profundidade: int = 0, orcamento: int = 120,
+                      somente_gratis: bool = False) -> str:
     """
     Roda a investigação completa e devolve o id da execução. Isolada para os
     testes poderem substituir sem disparar LLM/APIs reais.
@@ -54,16 +55,17 @@ def executar_pipeline(caminho_pdf: str, aprofundar: bool, nome_original: str = N
     art = investigar(caminho_pdf, aprofundar=aprofundar, usar_banco=True,
                      nome_original=nome_original, certidoes_pdfs=certidoes_pdfs,
                      api_certidoes=api_certidoes, profundidade=profundidade,
-                     orcamento_consultas=orcamento)
+                     orcamento_consultas=orcamento, somente_gratis=somente_gratis)
     return art["execution"]["id"]
 
 
 def _rodar_job(job_id: str, caminho_pdf: str, aprofundar: bool, nome_original: str = None,
                certidoes_pdfs: list = None, api_certidoes: bool = False,
-               profundidade: int = 0, orcamento: int = 120):
+               profundidade: int = 0, orcamento: int = 120,
+               somente_gratis: bool = False):
     try:
         eid = executar_pipeline(caminho_pdf, aprofundar, nome_original, certidoes_pdfs,
-                                api_certidoes, profundidade, orcamento)
+                                api_certidoes, profundidade, orcamento, somente_gratis)
         _set_job(job_id, status="concluido", execucao_id=eid)
     except Exception as e:  # noqa: BLE001 — superfície para o painel
         _set_job(job_id, status="erro", erro=str(e))
@@ -82,6 +84,7 @@ async def criar_investigacao(arquivo: UploadFile = File(...),
                              api_certidoes: bool = Form(False),
                              profundidade: int = Form(0),
                              orcamento: int = Form(120),
+                             somente_gratis: bool = Form(False),
                              certidoes: list[UploadFile] = File(default=[])):
     """
     Recebe o edital + certidões (opcionais), dispara a investigação em background.
@@ -107,7 +110,7 @@ async def criar_investigacao(arquivo: UploadFile = File(...),
     profundidade = max(0, min(5, profundidade))
     threading.Thread(target=_rodar_job,
                      args=(job_id, destino, aprofundar, arquivo.filename, cert_paths,
-                           api_certidoes, profundidade, max(10, orcamento)),
+                           api_certidoes, profundidade, max(10, orcamento), somente_gratis),
                      daemon=True).start()
     return {"job_id": job_id, "status": "rodando", "n_certidoes": len(cert_paths),
             "profundidade": profundidade}

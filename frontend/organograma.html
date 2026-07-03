@@ -306,7 +306,7 @@
       const nome = "organograma_" +
         ((lic.numero || ex.id || "investigacao").replace(/[^\w.-]+/g, "-")) + ".json";
       const blob = new Blob([JSON.stringify(dadosAtuais, null, 2)],
-                            { type: "application/json" });
+                            { type: "application/json;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = nome;
@@ -373,7 +373,9 @@
         `<b>${nPessoas}</b> pessoas · ` +
         Object.entries(porNivel).map(([n, q]) => `nível ${n}: <b>${q}</b> emp.`).join(" · ") +
         `</div><div style="font-size:11px;color:var(--muted);margin-top:3px">` +
-        `${rede.consultas_pagas}/${rede.orcamento} consultas pagas` +
+        (rede.somente_gratis ? "modo 100% gratuito (sem reversa)"
+          : `${rede.consultas_pagas}/${rede.orcamento} consultas pagas`) +
+        (rede.falhas_reversa ? ` · ${rede.falhas_reversa} falha(s) de reversa` : "") +
         (rede.truncado ? ' · <span style="color:var(--vinculo)">⚠ truncada no orçamento</span>' : "") +
         `</div>`;
       lista.appendChild(resumo);
