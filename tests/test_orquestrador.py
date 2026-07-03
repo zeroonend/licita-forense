@@ -285,3 +285,41 @@ def test_aprofundar_rede_apenas_scp_e_limite(monkeypatch):
     out2 = om.aprofundar_rede(grafo, limite=10, apenas_scp=True)
     razoes = {v["razao_social"] for v in out2.values()}
     assert razoes == {"FOO SCP 01", "BAR SCP 02"}  # normal e licitante fora
+
+
+def test_expandir_rede_gratis_usa_cache_de_reversa(monkeypatch):
+    # Modo 100% gratuito reaproveita reversa já paga (cache SQLite) — sem custo.
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: (_ for _ in ()).throw(
+                            AssertionError("não deveria pagar reversa")))
+    cacheado = {"***1**|P1": [{"cnpj": "33333333", "razao_social": "INTER1",
+                               "qualificacao": "Sócio"}]}
+    monkeypatch.setattr(om.db, "reversa_cacheada",
+                        lambda conn, chave, max_idade=None: cacheado.get(chave))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        ({"razao_social": razao, "fonte": "brasilapi", "qsa": []}, False))
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "P1", "cpf_cnpj_socio": "***1**"}]}]
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50,
+                            conn=object(), somente_gratis=True)
+    assert rede["consultas_pagas"] == 0
+    assert rede["reversas_cache"] == 1
+    assert "33333333" in rede["empresas"]      # rede cresceu só com o cache
+
+
+def test_expandir_rede_paga_alimenta_cache(monkeypatch):
+    salvos = {}
+    monkeypatch.setattr(om.db, "reversa_cacheada", lambda conn, chave, max_idade=None: None)
+    monkeypatch.setattr(om.db, "salvar_reversa",
+                        lambda conn, chave, empresas: salvos.__setitem__(chave, empresas))
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None:
+                        [{"cnpj": "44444444", "razao_social": "NOVA"}])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": "P1", "cpf_cnpj_socio": "***1**"}]}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=50, conn=object())
+    assert rede["consultas_pagas"] == 1
+    assert salvos["***1**|P1"][0]["cnpj"] == "44444444"   # reversa paga foi cacheada
