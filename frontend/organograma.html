@@ -204,6 +204,9 @@
 
     <div class="secao-titulo" id="fiscal-titulo" style="display:none">Regularidade fiscal</div>
     <div id="fiscal-lista"></div>
+
+    <div class="secao-titulo" id="rede-titulo" style="display:none">Rede profunda</div>
+    <div id="rede-lista"></div>
   </aside>
 
   <main id="graph">
@@ -223,6 +226,7 @@
       <div class="item"><span class="dot" style="background:var(--externa-scp)"></span> Empresa externa SCP</div>
       <div class="item"><span class="dot" style="background:var(--scp)"></span> Grupo de SCPs (aprofundamento)</div>
       <div class="item"><span class="dot" style="background:var(--vinculo)"></span> Vínculo suspeito</div>
+      <div class="item"><span class="dot" style="background:var(--vinculo);opacity:.75"></span> Cadeia de conexão indireta (rede profunda)</div>
     </div>
     <div id="tooltip"></div>
   </main>
@@ -325,7 +329,45 @@
       atualizarPainel(score, nomePorCnpj);
       atualizarDominios(grafo.empresas || []);
       atualizarRegularidade(grafo.empresas || []);
+      atualizarRedeProfunda(grafo.rede_profunda);
       desenharGrafo(grafo);
+    }
+
+    // Resumo da expansão recursiva (níveis, custo, conexões indiretas).
+    function atualizarRedeProfunda(rede) {
+      const titulo = document.getElementById("rede-titulo");
+      const lista = document.getElementById("rede-lista");
+      lista.textContent = "";
+      if (!rede || !rede.profundidade) { titulo.style.display = "none"; return; }
+      titulo.style.display = "";
+
+      const porNivel = {};
+      Object.values(rede.empresas || {}).forEach(e => {
+        if (e.nivel > 0) porNivel[e.nivel] = (porNivel[e.nivel] || 0) + 1;
+      });
+      const nPessoas = Object.keys(rede.pessoas || {}).length;
+
+      const resumo = document.createElement("div");
+      resumo.className = "alerta";
+      resumo.innerHTML =
+        `<div style="font-size:12px">Profundidade <b>${rede.profundidade}</b> · ` +
+        `<b>${nPessoas}</b> pessoas · ` +
+        Object.entries(porNivel).map(([n, q]) => `nível ${n}: <b>${q}</b> emp.`).join(" · ") +
+        `</div><div style="font-size:11px;color:var(--muted);margin-top:3px">` +
+        `${rede.consultas_pagas}/${rede.orcamento} consultas pagas` +
+        (rede.truncado ? ' · <span style="color:var(--vinculo)">⚠ truncada no orçamento</span>' : "") +
+        `</div>`;
+      lista.appendChild(resumo);
+
+      (rede.conexoes_indiretas || []).filter(c => (c.saltos || 0) >= 6).forEach(cx => {
+        const div = document.createElement("div");
+        div.className = "alerta";
+        div.innerHTML =
+          `<div style="font-size:12px;color:var(--vinculo);font-weight:600">` +
+          `⚠ Conexão indireta (${cx.saltos} saltos)</div>` +
+          `<div style="font-size:11px;margin-top:3px">${(cx.caminho || []).join(" → ")}</div>`;
+        lista.appendChild(div);
+      });
     }
 
     // Regularidade fiscal por licitante (certidões Federal/Estadual/Municipal/
@@ -638,6 +680,42 @@
         });
       }
 
+      // Rede profunda (expansão recursiva): desenha SÓ as cadeias de conexão
+      // indireta entre licitantes (6+ saltos) — o resto da rede ficaria poluído;
+      // o resumo completo vai para a barra lateral.
+      const rede = grafo.rede_profunda || {};
+      (rede.conexoes_indiretas || []).filter(c => (c.saltos || 0) >= 6).forEach(cx => {
+        const ids = [];
+        (cx.caminho_nos || []).forEach((no, i) => {
+          const rotulo = (cx.caminho || [])[i] || no;
+          if (no.startsWith("E:")) {
+            const r = no.slice(2);
+            // licitante já desenhado? liga nele em vez de duplicar
+            const lic = (grafo.empresas || []).find(e => raiz(e.cnpj) === r);
+            if (lic) { ids.push(idxEmpresa[lic.cnpj]); return; }
+            const id = "prof:" + no;
+            if (!nodes.some(n => n.id === id)) {
+              const info = (rede.empresas || {})[r] || {};
+              nodes.push({ id, tipo: "profunda", label: rotulo,
+                           dados: { ...info, cnpj: info.cnpj || r } });
+            }
+            ids.push(id);
+          } else {
+            const chave = no.slice(2);
+            if (idxSocio[chave]) { ids.push(idxSocio[chave]); return; }
+            const id = "prof:" + no;
+            if (!nodes.some(n => n.id === id)) {
+              const info = (rede.pessoas || {})[chave] || {};
+              nodes.push({ id, tipo: "profunda_socio", label: rotulo, dados: info });
+            }
+            ids.push(id);
+          }
+        });
+        for (let i = 0; i + 1 < ids.length; i++) {
+          links.push({ source: ids[i], target: ids[i + 1], suspeito: true, profunda: true });
+        }
+      });
+
       currentNodes = nodes;
 
       // Container que recebe o zoom/pan; tudo é desenhado dentro dele.
@@ -672,6 +750,8 @@
         socio: getCss("--socio"),
         externa: getCss("--externa"),
         scp_grupo: getCss("--scp"),
+        profunda: getCss("--vinculo"),        // intermediárias da conexão indireta
+        profunda_socio: getCss("--vinculo"),
       };
       const ehSCP = (txt) => /\bSCP\b/i.test(txt || "");
       const corNo = (d) => {
@@ -683,8 +763,10 @@
       node.append("circle")
         .attr("r", d => d.tipo === "empresa" ? 16
           : d.tipo === "scp_grupo" ? 14
-          : d.tipo === "externa" ? 12 : 10)
-        .attr("fill", corNo);
+          : d.tipo === "externa" ? 12
+          : d.tipo.startsWith("profunda") ? 9 : 10)
+        .attr("fill", corNo)
+        .attr("fill-opacity", d => d.tipo.startsWith("profunda") ? .75 : 1);
 
       // Sócio administrador: mesma cor de sócio, marcado com uma cruz (elo de
       // controle) — diferenciar por cor era difícil de enxergar.

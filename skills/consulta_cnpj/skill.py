@@ -20,22 +20,24 @@ BRASILAPI_BASE = "https://brasilapi.com.br/api/cnpj/v1"
 _RE_SCP = re.compile(r"\bSCP\b", re.IGNORECASE)
 
 
-def consultar_cnpj(cnpj: str, razao_social: str = None) -> dict:
+def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = False) -> dict:
     """
     Consulta dados de uma empresa pelo CNPJ.
 
     Por padrão tenta CNPJá primeiro (QSA mais rico) e cai para BrasilAPI.
-    Se a razão social indicar SCP, inverte a ordem: BrasilAPI (grátis) primeiro,
-    CNPJá apenas como fallback — para não gastar crédito com esse tipo de empresa.
+    Com `preferir_gratis=True` (ou razão social indicando SCP), inverte a ordem:
+    BrasilAPI (grátis) primeiro, CNPJá apenas como fallback — usado na expansão
+    recursiva da rede, onde o volume de fichas é grande.
     """
     cnpj_limpo = _limpar_cnpj(cnpj)
 
-    if _e_scp(razao_social):
-        print("      [SCP detectada — priorizando BrasilAPI (grátis)]")
+    if preferir_gratis or _e_scp(razao_social):
+        if _e_scp(razao_social):
+            print("      [SCP detectada — priorizando BrasilAPI (grátis)]")
         try:
             return _consultar_brasilapi(cnpj_limpo)
         except Exception as e:
-            print(f"      [BrasilAPI falhou para SCP: {e}] — tentando CNPJá...")
+            print(f"      [BrasilAPI falhou: {e}] — tentando CNPJá...")
             return _consultar_cnpja(cnpj_limpo)
 
     try:

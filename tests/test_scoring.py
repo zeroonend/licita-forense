@@ -107,6 +107,21 @@ def test_vencedor_regular_nao_dispara():
     assert not any(a["tipo"] == "vencedor_irregular" for a in calcular_score(g)["alertas"])
 
 
+def test_conexao_indireta_so_com_6_saltos():
+    g = _grafo([{"cnpj": "11111111000111"}, {"cnpj": "22222222000122"}])
+    g["rede_profunda"] = {"conexoes_indiretas": [
+        {"par": ["11111111000111", "22222222000122"], "par_nomes": ["ALFA", "BETA"],
+         "saltos": 4, "caminho": ["ALFA", "P1", "X", "P2", "BETA"]},          # já coberto
+        {"par": ["11111111000111", "22222222000122"], "par_nomes": ["ALFA", "BETA"],
+         "saltos": 6, "caminho": ["ALFA", "P1", "X", "P2", "Y", "P3", "BETA"]},
+    ]}
+    r = calcular_score(g)
+    cx = [a for a in r["alertas"] if a["tipo"] == "conexao_indireta"]
+    assert len(cx) == 1                      # só o caminho de 6 saltos pontua
+    assert "Y" in cx[0]["descricao"]         # o caminho aparece nomeado no alerta
+    assert r["ruleset_version"] == "scoring_conluio.v7"
+
+
 def test_socio_administrador_em_comum_pesa_mais():
     g = _grafo(
         [{"cnpj": "11111111000111"}, {"cnpj": "22222222000122"}],
