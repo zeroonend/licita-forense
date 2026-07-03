@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS dominios_cache (
     consultado_em TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS reversa_cache (
+    chave         TEXT PRIMARY KEY,   -- "<cpf mascarado>|<NOME>"
+    empresas_json TEXT NOT NULL,      -- lista de empresas do sócio (busca reversa)
+    consultado_em TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS execucoes (
     id                TEXT PRIMARY KEY,
     criado_em         TEXT NOT NULL,
@@ -112,6 +118,37 @@ def salvar_empresa(conn, cnpj: str, dados: dict) -> None:
         "(cnpj, razao_social, dados_json, fonte, consultado_em) VALUES (?, ?, ?, ?, ?)",
         (cnpj, dados.get("razao_social", ""),
          json.dumps(dados, ensure_ascii=False), dados.get("fonte"), _agora()),
+    )
+    conn.commit()
+
+
+# ------------------------------------------------------------- cache busca reversa
+def reversa_cacheada(conn, chave: str, max_idade_dias: int = None):
+    """
+    Devolve a lista de empresas de um sócio (busca reversa) do cache, ou None se
+    ausente/velho. Reaproveitar reversas já pagas é o que dá alcance ao modo
+    100% gratuito ("grátis com memória").
+    """
+    chave = (chave or "").strip()
+    if not chave:
+        return None
+    row = conn.execute(
+        "SELECT empresas_json, consultado_em FROM reversa_cache WHERE chave = ?",
+        (chave,),
+    ).fetchone()
+    if not row or _expirado(row["consultado_em"], max_idade_dias):
+        return None
+    return json.loads(row["empresas_json"])
+
+
+def salvar_reversa(conn, chave: str, empresas: list) -> None:
+    chave = (chave or "").strip()
+    if not chave or empresas is None:
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO reversa_cache (chave, empresas_json, consultado_em) "
+        "VALUES (?, ?, ?)",
+        (chave, json.dumps(empresas, ensure_ascii=False), _agora()),
     )
     conn.commit()
 

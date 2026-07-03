@@ -375,6 +375,7 @@
         `</div><div style="font-size:11px;color:var(--muted);margin-top:3px">` +
         (rede.somente_gratis ? "modo 100% gratuito (sem reversa)"
           : `${rede.consultas_pagas}/${rede.orcamento} consultas pagas`) +
+        (rede.reversas_cache ? ` · ${rede.reversas_cache} reversa(s) do cache` : "") +
         (rede.falhas_reversa ? ` · ${rede.falhas_reversa} falha(s) de reversa` : "") +
         (rede.truncado ? ' · <span style="color:var(--vinculo)">⚠ truncada no orçamento</span>' : "") +
         `</div>`;

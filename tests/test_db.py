@@ -105,3 +105,18 @@ def test_recorrentes_robusto_a_edital_nulo():
     assert "22008248000131" in porchave
     assert porchave["22008248000131"]["n_execucoes"] == 2
     assert porchave["22008248000131"]["n_editais"] == 0   # nenhum edital nomeado
+
+
+def test_reversa_cache_roundtrip(tmp_path):
+    conn = db.conectar(str(tmp_path / "t.db"))
+    try:
+        assert db.reversa_cacheada(conn, "***1**|FULANO") is None   # miss
+        empresas = [{"cnpj": "33333333", "razao_social": "X", "qualificacao": "Sócio"}]
+        db.salvar_reversa(conn, "***1**|FULANO", empresas)
+        assert db.reversa_cacheada(conn, "***1**|FULANO") == empresas
+        db.salvar_reversa(conn, "***2**|VAZIO", [])                 # "sem empresas" também cacheia
+        assert db.reversa_cacheada(conn, "***2**|VAZIO") == []
+        db.salvar_reversa(conn, "***3**|NONE", None)                # falha não cacheia
+        assert db.reversa_cacheada(conn, "***3**|NONE") is None
+    finally:
+        conn.close()
