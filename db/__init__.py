@@ -35,16 +35,17 @@ CREATE TABLE IF NOT EXISTS dominios_cache (
 );
 
 CREATE TABLE IF NOT EXISTS execucoes (
-    id            TEXT PRIMARY KEY,
-    criado_em     TEXT NOT NULL,
-    edital_numero TEXT,
-    orgao         TEXT,
-    objeto        TEXT,
-    score_geral   INTEGER,
-    nivel_risco   TEXT,
-    total_alertas INTEGER,
-    pdf_sha256    TEXT,
-    artefato_path TEXT
+    id                TEXT PRIMARY KEY,
+    criado_em         TEXT NOT NULL,
+    edital_numero     TEXT,
+    orgao             TEXT,
+    objeto            TEXT,
+    score_geral       INTEGER,
+    nivel_risco       TEXT,
+    total_alertas     INTEGER,
+    pdf_sha256        TEXT,
+    artefato_path     TEXT,
+    source_file_name  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS participacoes (
@@ -162,11 +163,11 @@ def registrar_execucao(conn, artefato: dict) -> str:
     conn.execute(
         "INSERT OR REPLACE INTO execucoes "
         "(id, criado_em, edital_numero, orgao, objeto, score_geral, nivel_risco, "
-        " total_alertas, pdf_sha256, artefato_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " total_alertas, pdf_sha256, artefato_path, source_file_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (eid, ex.get("finished_at") or _agora(), edital, lic.get("orgao"),
          lic.get("objeto"), score.get("score_geral"), score.get("nivel_risco"),
          score.get("total_alertas"), ex.get("input_pdf_sha256"),
-         ex.get("artifact_path")),
+         ex.get("artifact_path"), ex.get("source_file_name")),
     )
 
     parts = []
@@ -215,11 +216,26 @@ def listar_execucoes(conn, limite: int = 100) -> list:
     """Execuções gravadas, mais recentes primeiro — para o histórico do painel."""
     rows = conn.execute(
         "SELECT id, criado_em, edital_numero, orgao, objeto, score_geral, "
-        "       nivel_risco, total_alertas, pdf_sha256, artefato_path "
+        "       nivel_risco, total_alertas, pdf_sha256, artefato_path, source_file_name "
         "FROM execucoes ORDER BY criado_em DESC LIMIT ?",
         (limite,),
     ).fetchall()
-    return [dict(r) for r in rows]
+    resultado = []
+    for r in rows:
+        d = dict(r)
+        # Fallback para órgão: se não identificado, usa nome do arquivo ou SHA256 curto + data
+        if not d.get("orgao"):
+            nome_arquivo = d.get("source_file_name") or ""
+            # Remove extensão .pdf
+            nome = nome_arquivo.replace(".pdf", "").replace(".PDF", "") if nome_arquivo else None
+            if nome:
+                d["orgao"] = nome
+            else:
+                sha_curto = (d.get("pdf_sha256") or "????")[:8]
+                data = d.get("criado_em", "").split("T")[0] if d.get("criado_em") else "?"
+                d["orgao"] = f"PDF {sha_curto} ({data})"
+        resultado.append(d)
+    return resultado
 
 
 def execucao(conn, eid: str) -> dict:

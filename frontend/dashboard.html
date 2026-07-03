@@ -5,128 +5,484 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Licita Forense — Painel</title>
   <style>
+    /* Tokens (instância validada da paleta de referência, modo escuro) */
     :root {
-      --bg: #0f1117; --panel: #1a1d27; --border: #2a2e3a;
-      --text: #e4e6eb; --muted: #8a8f9c; --accent: #4a90d9;
-      --critico: #e05252; --alto: #e08a52; --medio: #e0c452; --baixo: #52c47a;
+      --page: #0d0d0d;          /* plano da página */
+      --surface: #1a1a19;       /* superfície dos cards */
+      --surface-2: #232322;     /* superfície elevada (hover/chips) */
+      --border: rgba(255,255,255,.10);
+      --hairline: #2c2c2a;      /* divisores/grid */
+      --ink: #ffffff;           /* texto primário */
+      --ink-2: #c3c2b7;         /* texto secundário */
+      --ink-3: #898781;         /* texto apagado */
+      --accent: #3987e5;        /* azul (slot 1, dark) */
+      --accent-strong: #5598e7;
+      /* status — fixos, contraste ≥3:1 sobre --surface */
+      --critico: #d03b3b;
+      --alto: #ec835a;
+      --medio: #fab219;
+      --baixo: #0ca30c;
     }
     * { box-sizing: border-box; }
+    html { color-scheme: dark; }
     body {
-      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--text);
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--page); color: var(--ink);
+      font-size: 14px; line-height: 1.45;
     }
+
+    /* ---------- header ---------- */
     header {
-      padding: 20px 28px; border-bottom: 1px solid var(--border); background: var(--panel);
+      display: flex; align-items: center; gap: 14px;
+      padding: 18px 32px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
     }
-    header h1 { margin: 0; font-size: 20px; }
-    header .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
-    main { max-width: 1100px; margin: 0 auto; padding: 24px 28px 60px; }
+    .marca {
+      width: 36px; height: 36px; flex: none;
+      display: grid; place-items: center;
+      background: color-mix(in srgb, var(--accent) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+      border-radius: 9px;
+    }
+    header h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+    header .sub { color: var(--ink-3); font-size: 12.5px; margin-top: 1px; }
+
+    main { max-width: 1120px; margin: 0 auto; padding: 26px 32px 70px; }
+
+    /* ---------- KPIs ---------- */
+    .kpis {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 14px; margin-bottom: 22px;
+    }
+    @media (max-width: 760px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px 18px 14px;
+    }
+    .kpi .rotulo { font-size: 12px; color: var(--ink-2); }
+    .kpi .valor { font-size: 28px; font-weight: 650; margin-top: 4px; letter-spacing: -.02em; }
+    .kpi .detalhe { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; min-height: 15px; }
+    .kpi .ponto { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+
+    /* ---------- cards ---------- */
     .card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 20px 22px; margin-bottom: 22px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px 22px; margin-bottom: 20px;
     }
-    .card h2 { margin: 0 0 14px; font-size: 15px; }
-    label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
-    input[type=file] { color: var(--muted); font-size: 13px; }
-    button {
-      background: var(--accent); color: #fff; border: none; border-radius: 7px;
-      padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+    .card > h2 {
+      margin: 0 0 4px; font-size: 15px; font-weight: 650; letter-spacing: -.01em;
     }
-    button:disabled { opacity: .5; cursor: default; }
-    button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
-    .row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-    .status { margin-top: 12px; font-size: 13px; color: var(--muted); min-height: 18px; }
+    .card > .desc { color: var(--ink-3); font-size: 12.5px; margin: 0 0 16px; }
+
+    /* ---------- dropzone ---------- */
+    .zona {
+      border: 1.5px dashed var(--border); border-radius: 10px;
+      padding: 26px 20px; text-align: center; cursor: pointer;
+      transition: border-color .15s, background .15s;
+      outline: none;
+    }
+    .zona:hover, .zona:focus-visible, .zona.arrastando {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 6%, transparent);
+    }
+    .zona .icone { color: var(--ink-3); margin-bottom: 8px; }
+    .zona.arrastando .icone, .zona:hover .icone { color: var(--accent-strong); }
+    .zona .principal { font-size: 14px; font-weight: 550; }
+    .zona .principal b { color: var(--accent-strong); font-weight: 600; }
+    .zona .dica { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+
+    .chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; font-size: 12.5px;
+      max-width: 100%;
+    }
+    .chip .nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 380px; }
+    .chip .tam { color: var(--ink-3); font-size: 11.5px; flex: none; }
+    .chip button {
+      all: unset; cursor: pointer; color: var(--ink-3); font-size: 14px;
+      line-height: 1; padding: 2px; border-radius: 4px;
+    }
+    .chip button:hover { color: var(--ink); background: rgba(255,255,255,.08); }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+    /* ---------- opções e ações ---------- */
+    .opcoes {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px;
+      margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--hairline);
+    }
+    label.opcao {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 13px; color: var(--ink-2); cursor: pointer;
+    }
+    label.opcao input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+    label.opcao .sub { color: var(--ink-3); font-size: 11.5px; }
+
+    .acoes { display: flex; align-items: center; gap: 14px; margin-top: 18px; }
+    button.primario {
+      background: var(--accent); color: #fff; border: none; border-radius: 8px;
+      padding: 10px 22px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+      transition: background .15s;
+    }
+    button.primario:hover:not(:disabled) { background: var(--accent-strong); }
+    button.primario:disabled { opacity: .45; cursor: default; }
+    button.ghost {
+      background: transparent; border: 1px solid var(--border); color: var(--ink-2);
+      border-radius: 8px; padding: 7px 14px; font-size: 12.5px; cursor: pointer;
+    }
+    button.ghost:hover { border-color: var(--ink-3); color: var(--ink); }
+    :is(button, .zona, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .status { font-size: 13px; color: var(--ink-2); display: flex; align-items: center; gap: 9px; min-height: 20px; }
+    .spinner {
+      width: 14px; height: 14px; flex: none; border-radius: 50%;
+      border: 2px solid var(--hairline); border-top-color: var(--accent);
+      animation: girar .8s linear infinite;
+    }
+    @keyframes girar { to { transform: rotate(360deg); } }
+
+    /* ---------- tabelas ---------- */
+    .rolagem { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; }
-    tr:hover td { background: rgba(255,255,255,.02); }
-    .badge { display: inline-block; padding: 2px 9px; border-radius: 12px; font-weight: 700; font-size: 11px; color: #0f1117; }
-    .CRÍTICO, .CRITICO { background: var(--critico); }
-    .ALTO { background: var(--alto); }
-    .MÉDIO, .MEDIO { background: var(--medio); }
-    .BAIXO { background: var(--baixo); }
-    a.link { color: var(--accent); text-decoration: none; margin-right: 12px; font-size: 12px; }
+    th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--hairline); }
+    th {
+      color: var(--ink-3); font-weight: 600; font-size: 11.5px;
+      text-transform: uppercase; letter-spacing: .04em;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(255,255,255,.025); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .muted { color: var(--ink-3); }
+    .arquivo { display: block; font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
+
+    /* score = número + medidor (o preenchimento carrega a severidade) */
+    .score { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
+    .score b { font-variant-numeric: tabular-nums; font-size: 13.5px; }
+    .medidor { width: 54px; height: 5px; border-radius: 3px; overflow: hidden; flex: none; }
+    .medidor i { display: block; height: 100%; border-radius: 3px; }
+
+    /* badge de risco: ponto + rótulo (nunca só cor) */
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 10px 3px 8px; border-radius: 20px;
+      font-size: 11px; font-weight: 700; letter-spacing: .03em;
+    }
+    .badge i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+    .n-CRITICO { color: var(--critico); background: color-mix(in srgb, var(--critico) 13%, transparent); }
+    .n-CRITICO i { background: var(--critico); }
+    .n-ALTO { color: var(--alto); background: color-mix(in srgb, var(--alto) 13%, transparent); }
+    .n-ALTO i { background: var(--alto); }
+    .n-MEDIO { color: var(--medio); background: color-mix(in srgb, var(--medio) 13%, transparent); }
+    .n-MEDIO i { background: var(--medio); }
+    .n-BAIXO { color: var(--baixo); background: color-mix(in srgb, var(--baixo) 13%, transparent); }
+    .n-BAIXO i { background: var(--baixo); }
+
+    .pill {
+      font-size: 11px; padding: 2px 9px; border: 1px solid var(--border);
+      border-radius: 10px; color: var(--ink-2);
+    }
+    a.link { color: var(--accent-strong); text-decoration: none; font-size: 12.5px; white-space: nowrap; }
     a.link:hover { text-decoration: underline; }
-    .muted { color: var(--muted); }
-    .pill { font-size: 11px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
-    .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+    td .link + .link { margin-left: 12px; }
+
+    .vazio {
+      color: var(--ink-3); font-size: 13px; padding: 26px 0; text-align: center;
+    }
+
+    /* filtro do cruzamento */
+    .filtro { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+    select {
+      background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 8px; font-size: 13px;
+    }
   </style>
 </head>
 <body>
   <header>
-    <h1>Licita Forense — Painel</h1>
-    <div class="sub">Investigação de conluio em licitações · upload, histórico e cruzamento entre editais</div>
+    <div class="marca" aria-hidden="true">
+      <!-- marca: rede de vínculos -->
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+        <circle cx="10" cy="4" r="2.4" fill="#3987e5"/>
+        <circle cx="4" cy="15" r="2.4" fill="#3987e5" fill-opacity=".65"/>
+        <circle cx="16" cy="15" r="2.4" fill="#3987e5" fill-opacity=".65"/>
+        <path d="M10 6.5 4.8 13M10 6.5l5.2 6.5M6.4 15h7.2" stroke="#3987e5" stroke-width="1.4" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div>
+      <h1>Licita Forense</h1>
+      <div class="sub">Investigação de conluio em licitações públicas</div>
+    </div>
   </header>
+
   <main>
-    <!-- Operar -->
+    <!-- KPIs -->
+    <div class="kpis" id="kpis">
+      <div class="kpi">
+        <div class="rotulo">Investigações</div>
+        <div class="valor" id="kpi-total">—</div>
+        <div class="detalhe" id="kpi-total-det"></div>
+      </div>
+      <div class="kpi">
+        <div class="rotulo">Risco crítico</div>
+        <div class="valor" id="kpi-critico">—</div>
+        <div class="detalhe"><span class="ponto" style="background:var(--critico)"></span>score ≥ 50</div>
+      </div>
+      <div class="kpi">
+        <div class="rotulo">Risco alto</div>
+        <div class="valor" id="kpi-alto">—</div>
+        <div class="detalhe"><span class="ponto" style="background:var(--alto)"></span>score 30–49</div>
+      </div>
+      <div class="kpi">
+        <div class="rotulo">Recorrências</div>
+        <div class="valor" id="kpi-recorr">—</div>
+        <div class="detalhe">empresas/sócios em 2+ editais</div>
+      </div>
+    </div>
+
+    <!-- Nova investigação -->
     <div class="card">
       <h2>Nova investigação</h2>
-      <div class="row">
-        <input type="file" id="pdf" accept="application/pdf">
-        <label class="inline"><input type="checkbox" id="aprofundar"> Aprofundar rede (SCPs)</label>
-        <button id="enviar">Investigar</button>
+      <p class="desc">Envie o PDF do resultado/ata da licitação. Certidões fiscais são opcionais e enriquecem a análise de regularidade.</p>
+
+      <div class="zona" id="zona" tabindex="0" role="button"
+           aria-label="Enviar PDF do edital: arraste ou clique para escolher">
+        <div class="icone">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 2v6h6M12 18v-6M9 15l3 3 3-3"/>
+          </svg>
+        </div>
+        <div class="principal">Arraste o PDF do edital aqui ou <b>clique para escolher</b></div>
+        <div class="dica">Somente PDF · o processamento leva ~1 minuto</div>
       </div>
-      <div class="row" style="margin-top:10px">
-        <label class="inline" style="gap:8px">Certidões fiscais (PDF, opcional, várias):
-          <input type="file" id="certidoes" accept="application/pdf" multiple>
+      <input type="file" id="pdf" accept="application/pdf" hidden>
+      <div class="chips" id="chip-edital"></div>
+
+      <div class="opcoes">
+        <label class="opcao">
+          <input type="checkbox" id="aprofundar">
+          Aprofundar rede (SCPs)
         </label>
+        <label class="opcao">Profundidade da rede
+          <select id="profundidade">
+            <option value="0" selected>Desligado</option>
+            <option value="1">1 nível</option>
+            <option value="2">2 níveis</option>
+            <option value="3">3 níveis</option>
+            <option value="4">4 níveis</option>
+            <option value="5">5 níveis</option>
+          </select>
+        </label>
+        <label class="opcao" id="opt-orcamento" style="display:none">Limite de consultas pagas
+          <input type="number" id="orcamento" value="120" min="10" max="2000"
+                 style="width:72px;background:var(--surface-2);color:var(--ink);border:1px solid var(--border);border-radius:7px;padding:5px 8px;font-size:13px">
+        </label>
+        <label class="opcao">
+          <input type="checkbox" id="api-certidoes">
+          Buscar certidões pela API <span class="sub">(Infosimples — requer token)</span>
+        </label>
+        <button class="ghost" id="btn-certidoes" type="button">+ Anexar certidões fiscais (PDF)</button>
+        <input type="file" id="certidoes" accept="application/pdf" multiple hidden>
       </div>
-      <div class="row" style="margin-top:8px">
-        <label class="inline"><input type="checkbox" id="api-certidoes"> Buscar certidões automaticamente (API Infosimples — requer token)</label>
+      <div class="chips" id="chips-certidoes"></div>
+
+      <div class="acoes">
+        <button class="primario" id="enviar">Investigar</button>
+        <div class="status" id="status"></div>
       </div>
-      <div class="status" id="status"></div>
     </div>
 
     <!-- Histórico -->
     <div class="card">
       <h2>Histórico de execuções</h2>
-      <table id="tab-hist">
-        <thead><tr>
-          <th>Edital</th><th>Órgão</th><th>Score</th><th>Risco</th>
-          <th>Alertas</th><th>Quando</th><th></th>
-        </tr></thead>
-        <tbody></tbody>
-      </table>
-      <div class="empty" id="hist-vazio" style="display:none">Nenhuma execução ainda — suba um PDF acima.</div>
+      <p class="desc">Cada linha é uma investigação concluída — abra o organograma interativo ou o laudo em PDF.</p>
+      <div class="rolagem">
+        <table id="tab-hist">
+          <thead><tr>
+            <th>Edital</th><th>Órgão</th><th class="num">Score</th><th>Risco</th>
+            <th class="num">Alertas</th><th>Quando</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="vazio" id="hist-vazio" style="display:none">Nenhuma execução ainda — envie um PDF acima para começar.</div>
     </div>
 
     <!-- Cruzamento -->
     <div class="card">
-      <h2>Cruzamento entre editais
-        <span class="muted" style="font-weight:400;font-size:12px">— empresas/sócios que reaparecem</span>
-      </h2>
-      <div class="row" style="margin-bottom:12px">
-        <label class="inline">Aparece em ≥
+      <h2>Cruzamento entre editais</h2>
+      <p class="desc">Empresas e sócios que reaparecem em investigações diferentes — o sinal mais forte de cartel sistêmico.</p>
+      <div class="filtro">
+        <label class="opcao">Aparece em ≥
           <select id="min"><option>2</option><option>3</option><option>4</option><option>5</option></select>
-          editais
+          execuções
         </label>
         <button class="ghost" id="recarregar-cruz">Atualizar</button>
       </div>
-      <table id="tab-cruz">
-        <thead><tr><th>Papel</th><th>Nome</th><th>Chave (CNPJ/CPF)</th><th>Execuções</th><th>Editais</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div class="empty" id="cruz-vazio" style="display:none">Sem recorrências ainda — investigue 2+ editais para começar a cruzar.</div>
+      <div class="rolagem">
+        <table id="tab-cruz">
+          <thead><tr>
+            <th>Papel</th><th>Nome</th><th>Chave (CNPJ/CPF)</th>
+            <th class="num">Execuções</th><th class="num">Editais</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="vazio" id="cruz-vazio" style="display:none">Sem recorrências ainda — investigue 2+ editais para começar a cruzar.</div>
     </div>
   </main>
 
   <script>
     const $ = s => document.querySelector(s);
-    const fmtData = s => { try { return new Date(s).toLocaleString("pt-BR"); } catch { return s || "—"; } };
+    const fmtData = s => { try { return new Date(s).toLocaleString("pt-BR", {dateStyle:"short", timeStyle:"short"}); } catch { return s || "—"; } };
+    const fmtTam = b => b > 1048576 ? (b/1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b/1024)) + " KB";
+    const corNivel = n => ({CRITICO:"var(--critico)", ALTO:"var(--alto)", MEDIO:"var(--medio)", BAIXO:"var(--baixo)"})[n] || "var(--ink-3)";
+    const normNivel = n => (n || "").normalize("NFD").replace(/[^A-Z]/gi, "").toUpperCase();
 
+    /* ---------- seleção de arquivos (dropzone + chips) ---------- */
+    let arquivoEdital = null;
+    let arquivosCertidoes = [];
+
+    function renderEdital() {
+      const box = $("#chip-edital"); box.innerHTML = "";
+      if (!arquivoEdital) return;
+      box.appendChild(chip(arquivoEdital, () => { arquivoEdital = null; renderEdital(); }));
+    }
+    function renderCertidoes() {
+      const box = $("#chips-certidoes"); box.innerHTML = "";
+      arquivosCertidoes.forEach((f, i) =>
+        box.appendChild(chip(f, () => { arquivosCertidoes.splice(i, 1); renderCertidoes(); })));
+    }
+    function chip(f, aoRemover) {
+      const el = document.createElement("span");
+      el.className = "chip";
+      el.innerHTML = `<span class="nome"></span><span class="tam">${fmtTam(f.size)}</span>`;
+      el.querySelector(".nome").textContent = f.name;
+      const x = document.createElement("button");
+      x.type = "button"; x.textContent = "✕"; x.setAttribute("aria-label", "Remover " + f.name);
+      x.addEventListener("click", aoRemover);
+      el.appendChild(x);
+      return el;
+    }
+
+    const zona = $("#zona");
+    zona.addEventListener("click", () => $("#pdf").click());
+    zona.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("#pdf").click(); } });
+    $("#pdf").addEventListener("change", e => {
+      const f = e.target.files[0];
+      if (f) { arquivoEdital = f; renderEdital(); }
+      e.target.value = "";
+    });
+    ["dragenter", "dragover"].forEach(ev => zona.addEventListener(ev, e => {
+      e.preventDefault(); zona.classList.add("arrastando");
+    }));
+    ["dragleave", "drop"].forEach(ev => zona.addEventListener(ev, e => {
+      e.preventDefault(); zona.classList.remove("arrastando");
+    }));
+    zona.addEventListener("drop", e => {
+      const pdfs = [...e.dataTransfer.files].filter(f => /\.pdf$/i.test(f.name));
+      if (!pdfs.length) return;
+      arquivoEdital = pdfs[0];              // primeiro = edital
+      arquivosCertidoes.push(...pdfs.slice(1)); // demais = certidões
+      renderEdital(); renderCertidoes();
+    });
+
+    $("#btn-certidoes").addEventListener("click", () => $("#certidoes").click());
+    $("#certidoes").addEventListener("change", e => {
+      arquivosCertidoes.push(...e.target.files);
+      renderCertidoes(); e.target.value = "";
+    });
+
+    /* ---------- envio + acompanhamento ---------- */
+    function setStatus(html, girando = false) {
+      $("#status").innerHTML = (girando ? '<span class="spinner" aria-hidden="true"></span>' : "") + `<span>${html}</span>`;
+    }
+
+    async function enviar() {
+      if (!arquivoEdital) { setStatus("Selecione o PDF do edital."); return; }
+      const fd = new FormData();
+      fd.append("arquivo", arquivoEdital);
+      fd.append("aprofundar", $("#aprofundar").checked);
+      fd.append("api_certidoes", $("#api-certidoes").checked);
+      fd.append("profundidade", $("#profundidade").value);
+      fd.append("orcamento", $("#orcamento").value || 120);
+      for (const c of arquivosCertidoes) fd.append("certidoes", c);
+      $("#enviar").disabled = true;
+      setStatus("Enviando…", true);
+      try {
+        const { job_id } = await fetch("/api/investigacoes", { method: "POST", body: fd }).then(r => {
+          if (!r.ok) throw new Error("HTTP " + r.status); return r.json();
+        });
+        const t0 = Date.now();
+        await acompanhar(job_id, t0);
+      } catch (err) {
+        setStatus("Falha: " + err.message);
+      } finally {
+        $("#enviar").disabled = false;
+      }
+    }
+
+    function acompanhar(jobId, t0) {
+      return new Promise(resolve => {
+        const t = setInterval(async () => {
+          const seg = Math.round((Date.now() - t0) / 1000);
+          const j = await fetch("/api/jobs/" + jobId).then(r => r.json()).catch(() => ({}));
+          if (j.status === "concluido") {
+            clearInterval(t);
+            setStatus(`Concluído em ${seg}s — <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${j.execucao_id}/artefato">abrir organograma</a>`);
+            arquivoEdital = null; arquivosCertidoes = [];
+            renderEdital(); renderCertidoes();
+            carregarTudo(); resolve();
+          } else if (j.status === "erro") {
+            clearInterval(t);
+            setStatus("Erro na investigação: " + (j.erro || "desconhecido"));
+            resolve();
+          } else {
+            setStatus(`Investigando… ${seg}s (consultas cadastrais + análise de vínculos)`, true);
+          }
+        }, 2500);
+      });
+    }
+
+    /* ---------- histórico ---------- */
     async function carregarHistorico() {
       const tb = $("#tab-hist tbody"); tb.innerHTML = "";
       const dados = await fetch("/api/investigacoes").then(r => r.json());
       $("#hist-vazio").style.display = dados.length ? "none" : "block";
+
+      // KPIs a partir do histórico
+      $("#kpi-total").textContent = dados.length;
+      const nCrit = dados.filter(e => normNivel(e.nivel_risco) === "CRITICO").length;
+      const nAlto = dados.filter(e => normNivel(e.nivel_risco) === "ALTO").length;
+      $("#kpi-critico").textContent = nCrit;
+      $("#kpi-alto").textContent = nAlto;
+      const ultima = dados[0];
+      $("#kpi-total-det").textContent = ultima ? "última em " + fmtData(ultima.criado_em) : "";
+
       for (const e of dados) {
-        const nivel = (e.nivel_risco || "").replace(/[^A-ZÀ-Ú]/gi, "");
+        const nivel = normNivel(e.nivel_risco);
+        const score = e.score_geral ?? null;
+        const arquivo = (e.source_file_name || "").replace(/\.pdf$/i, "");
         const tr = document.createElement("tr");
         tr.innerHTML = `
-          <td>${e.edital_numero || '<span class="muted">(não identificado)</span>'}</td>
+          <td>
+            ${e.edital_numero ? `<b>${e.edital_numero}</b>` : '<span class="muted">(não identificado)</span>'}
+            ${arquivo ? `<span class="arquivo" title="arquivo enviado">${arquivo}</span>` : ""}
+          </td>
           <td class="muted">${e.orgao || "—"}</td>
-          <td><b>${e.score_geral ?? "—"}</b></td>
-          <td>${e.nivel_risco ? `<span class="badge ${nivel}">${e.nivel_risco}</span>` : "—"}</td>
-          <td>${e.total_alertas ?? "—"}</td>
+          <td class="num">
+            <span class="score">
+              <b>${score ?? "—"}</b>
+              ${score != null ? `
+              <span class="medidor" style="background:color-mix(in srgb, ${corNivel(nivel)} 18%, transparent)">
+                <i style="width:${Math.min(score,100)}%;background:${corNivel(nivel)}"></i>
+              </span>` : ""}
+            </span>
+          </td>
+          <td>${e.nivel_risco ? `<span class="badge n-${nivel}"><i></i>${e.nivel_risco}</span>` : "—"}</td>
+          <td class="num">${e.total_alertas ?? "—"}</td>
           <td class="muted">${fmtData(e.criado_em)}</td>
           <td>
             <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${e.id}/artefato">Organograma</a>
@@ -136,68 +492,41 @@
       }
     }
 
+    /* ---------- cruzamento ---------- */
     async function carregarCruzamento() {
       const min = $("#min").value;
       const tb = $("#tab-cruz tbody"); tb.innerHTML = "";
       const dados = await fetch("/api/cruzamento/recorrentes?min=" + min).then(r => r.json());
       $("#cruz-vazio").style.display = dados.length ? "none" : "block";
+      if (min === "2") $("#kpi-recorr").textContent = dados.length;
       for (const r of dados) {
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td><span class="pill">${r.papel}</span></td>
           <td>${r.nome || "—"}</td>
           <td class="muted">${r.chave || "—"}</td>
-          <td><b>${r.n_execucoes}</b></td>
-          <td class="muted">${r.n_editais || 0}</td>`;
+          <td class="num"><b>${r.n_execucoes}</b></td>
+          <td class="num muted">${r.n_editais || 0}</td>`;
         tb.appendChild(tr);
       }
     }
 
-    async function enviar() {
-      const f = $("#pdf").files[0];
-      if (!f) { $("#status").textContent = "Selecione um PDF."; return; }
-      const fd = new FormData();
-      fd.append("arquivo", f);
-      fd.append("aprofundar", $("#aprofundar").checked);
-      fd.append("api_certidoes", $("#api-certidoes").checked);
-      for (const c of ($("#certidoes").files || [])) fd.append("certidoes", c);
-      $("#enviar").disabled = true;
-      $("#status").textContent = "Enviando…";
-      try {
-        const { job_id } = await fetch("/api/investigacoes", { method: "POST", body: fd }).then(r => {
-          if (!r.ok) throw new Error("HTTP " + r.status); return r.json();
-        });
-        $("#status").textContent = "Investigação em andamento… (pode levar alguns minutos)";
-        await acompanhar(job_id);
-      } catch (err) {
-        $("#status").textContent = "Falha: " + err.message;
-      } finally {
-        $("#enviar").disabled = false;
+    async function carregarTudo() {
+      await Promise.all([carregarHistorico(), carregarCruzamento()]);
+      // KPI de recorrências sempre com min=2, independente do filtro da tabela
+      if ($("#min").value !== "2") {
+        const r2 = await fetch("/api/cruzamento/recorrentes?min=2").then(r => r.json());
+        $("#kpi-recorr").textContent = r2.length;
       }
-    }
-
-    function acompanhar(jobId) {
-      return new Promise(resolve => {
-        const t = setInterval(async () => {
-          const j = await fetch("/api/jobs/" + jobId).then(r => r.json());
-          if (j.status === "concluido") {
-            clearInterval(t);
-            $("#status").innerHTML = `Concluído ✓ — <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${j.execucao_id}/artefato">ver organograma</a>`;
-            carregarHistorico(); carregarCruzamento(); resolve();
-          } else if (j.status === "erro") {
-            clearInterval(t);
-            $("#status").textContent = "Erro na investigação: " + (j.erro || "desconhecido");
-            resolve();
-          }
-        }, 2500);
-      });
     }
 
     $("#enviar").addEventListener("click", enviar);
     $("#recarregar-cruz").addEventListener("click", carregarCruzamento);
     $("#min").addEventListener("change", carregarCruzamento);
-    carregarHistorico();
-    carregarCruzamento();
+    $("#profundidade").addEventListener("change", e => {
+      $("#opt-orcamento").style.display = e.target.value === "0" ? "none" : "";
+    });
+    carregarTudo();
   </script>
 </body>
 </html>
