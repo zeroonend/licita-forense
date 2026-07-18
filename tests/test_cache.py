@@ -1,6 +1,29 @@
 """Testes da camada de cache/replay (sem rede — fn é uma função fake)."""
+import threading
+
 import pytest
 import cache
+
+
+def test_estado_isolado_por_thread():
+    # Duas investigações concorrentes (threads) não podem contaminar o modo/trilha
+    # uma da outra — o determinismo/valor probatório depende desse isolamento.
+    resultados = {}
+    barreira = threading.Barrier(2)
+
+    def worker(nome, modo):
+        cache.configurar(modo)
+        barreira.wait()  # ambas já configuraram os modos (força o entrelaçamento)
+        cache.executar("http_get", {"url": nome}, lambda: {"v": nome})
+        barreira.wait()
+        resultados[nome] = (cache.modo(), len(cache.registros()))
+
+    t1 = threading.Thread(target=worker, args=("a", "record"))
+    t2 = threading.Thread(target=worker, args=("b", "off"))
+    t1.start(); t2.start(); t1.join(); t2.join()
+
+    assert resultados["a"] == ("record", 1)
+    assert resultados["b"] == ("off", 1)
 
 
 def test_off_chama_sempre_e_registra():

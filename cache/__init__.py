@@ -10,13 +10,53 @@ A trilha (registros()) entra no artefato como `external_calls` para auditoria.
 Headers (que contêm a API key) nunca são gravados nem registrados.
 """
 import json
+import time
 import hashlib
+import threading
 
 import httpx
 
-_modo = "off"          # off | record | replay
-_store = {}            # chave_sha256 → valor serializável
-_registros = []        # trilha compacta {tipo, rotulo, fonte, status}
+# Estado thread-local: o servidor web roda investigações em threads paralelas e o
+# modo/store/trilha de cache de cada uma precisa ser isolado (senão o replay e a
+# trilha auditável de uma execução vazam para outra). Cada thread começa em "off".
+_local = threading.local()
+
+
+def _st():
+    if not hasattr(_local, "modo"):
+        _local.modo = "off"      # off | record | replay
+        _local.store = {}        # chave_sha256 → valor serializável
+        _local.registros = []    # trilha compacta {tipo, rotulo, fonte}
+    return _local
+
+_MAX_TENTATIVAS_HTTP = 3   # 1 + 2 retries em erros transitórios (429/503)
+_ESPERA_MAX_S = 30         # teto de espera por tentativa (Retry-After abusivo)
+
+
+def _retry_after(r) -> float:
+    """Segundos do header Retry-After (só o formato numérico), com teto; senão None."""
+    v = (getattr(r, "headers", None) or {}).get("Retry-After")
+    try:
+        return min(float(v), _ESPERA_MAX_S) if v else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _requisicao_com_retry(fazer):
+    """
+    Faz uma requisição httpx com backoff em erros transitórios (429 rate limit,
+    503 indisponível). Reissue a cada tentativa; respeita Retry-After quando há.
+    Esgotadas as tentativas, deixa raise_for_status propagar o erro HTTP.
+    """
+    r = None
+    for i in range(_MAX_TENTATIVAS_HTTP):
+        r = fazer()
+        if getattr(r, "status_code", None) in (429, 503) and i < _MAX_TENTATIVAS_HTTP - 1:
+            time.sleep(_retry_after(r) or 2 ** i)
+            continue
+        break
+    r.raise_for_status()
+    return r
 
 
 class ReplayMiss(RuntimeError):
@@ -24,27 +64,27 @@ class ReplayMiss(RuntimeError):
 
 
 def configurar(modo: str = "off", store: dict = None):
-    """Inicia uma sessão de cache. Chamar no começo de cada execução."""
-    global _modo, _store, _registros
+    """Inicia uma sessão de cache (na thread corrente). Chamar no começo de cada execução."""
     if modo not in ("off", "record", "replay"):
         raise ValueError(f"modo inválido: {modo}")
-    _modo = modo
-    _store = dict(store) if store else {}
-    _registros = []
+    s = _st()
+    s.modo = modo
+    s.store = dict(store) if store else {}
+    s.registros = []
 
 
 def modo() -> str:
-    return _modo
+    return _st().modo
 
 
 def registros() -> list:
     """Trilha compacta das chamadas (para a coluna external_calls do artefato)."""
-    return list(_registros)
+    return list(_st().registros)
 
 
 def store() -> dict:
     """Store acumulado (para persistir e permitir replay posterior)."""
-    return dict(_store)
+    return dict(_st().store)
 
 
 def _chave(tipo: str, chave_params: dict) -> str:
@@ -58,17 +98,18 @@ def executar(tipo: str, chave_params: dict, fn, rotulo: str = None, status=None)
     `chave_params` define a identidade da chamada (NÃO inclua segredos).
     `fn` deve retornar um valor JSON-serializável.
     """
+    s = _st()
     k = _chave(tipo, chave_params)
-    if _modo == "replay":
-        if k not in _store:
+    if s.modo == "replay":
+        if k not in s.store:
             raise ReplayMiss(f"replay: chamada ausente no store ({tipo} {rotulo or ''})")
-        _registros.append({"tipo": tipo, "rotulo": rotulo, "fonte": "replay"})
-        return _store[k]
+        s.registros.append({"tipo": tipo, "rotulo": rotulo, "fonte": "replay"})
+        return s.store[k]
 
     valor = fn()
-    if _modo == "record":
-        _store[k] = valor
-    _registros.append({"tipo": tipo, "rotulo": rotulo, "fonte": "rede"})
+    if s.modo == "record":
+        s.store[k] = valor
+    s.registros.append({"tipo": tipo, "rotulo": rotulo, "fonte": "rede"})
     return valor
 
 
@@ -79,8 +120,8 @@ def http_get(url: str, headers: dict = None, params: dict = None, timeout: int =
     (record/off) ou ReplayMiss (replay) — os chamadores tratam o fallback.
     """
     def _chamar():
-        r = httpx.get(url, headers=headers, params=params, timeout=timeout)
-        r.raise_for_status()
+        r = _requisicao_com_retry(
+            lambda: httpx.get(url, headers=headers, params=params, timeout=timeout))
         try:
             corpo = r.json()
         except Exception:
@@ -101,8 +142,7 @@ def http_post(url: str, dados: dict = None, segredos: dict = None, timeout: int 
     """
     def _chamar():
         corpo = {**(dados or {}), **(segredos or {})}
-        r = httpx.post(url, data=corpo, timeout=timeout)
-        r.raise_for_status()
+        r = _requisicao_com_retry(lambda: httpx.post(url, data=corpo, timeout=timeout))
         try:
             payload = r.json()
         except Exception:

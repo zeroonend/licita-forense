@@ -82,6 +82,10 @@ def test_e_vencedor():
     assert not _e_vencedor("desclassificado")
     assert not _e_vencedor("2º lugar")
     assert not _e_vencedor(None)
+    # Negações não podem ser lidas como vitória (senão falso vencedor_irregular).
+    assert not _e_vencedor("não homologado")
+    assert not _e_vencedor("primeiro colocado desclassificado")
+    assert not _e_vencedor("não foi o vencedor")
 
 
 def test_vencedor_irregular_dispara_so_para_vencedor():
@@ -159,6 +163,14 @@ def test_cnpj_sequencial():
     r = calcular_score(g)
     tipos = [a["tipo"] for a in r["alertas"]]
     assert "cnpj_sequencial" in tipos
+
+
+def test_matriz_filial_nao_e_sequencial():
+    # Matriz e filial (mesma raiz de 8 dígitos) são a MESMA empresa — não podem
+    # disparar cnpj_sequencial (raiz idêntica, diff == 0).
+    g = _grafo([{"cnpj": "11111111000111"}, {"cnpj": "11111111000260"}])
+    r = calcular_score(g)
+    assert "cnpj_sequencial" not in [a["tipo"] for a in r["alertas"]]
 
 
 def test_abertura_proxima():

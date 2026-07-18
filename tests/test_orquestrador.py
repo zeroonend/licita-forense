@@ -25,6 +25,56 @@ def test_hash_arquivo(tmp_path):
     assert n == len(conteudo)
 
 
+def test_ident_empresa():
+    assert om._ident_empresa({"cnpj": "12.345.678/0001-99"}) == "cnpj:12345678000199"
+    assert om._ident_empresa({"cnpj": "", "razao_social": "Alfa Ltda"}) == "nome:ALFA LTDA"
+    assert om._ident_empresa({"razao_social": "  beta s.a. "}) == "nome:BETA S.A."
+
+
+def test_extrair_para_selecao(monkeypatch):
+    monkeypatch.setattr(om, "extrair_licitantes", lambda p, nome_original=None, texto=None: {
+        "empresas": [
+            {"cnpj": "12345678000199", "razao_social": "ALFA", "lance": "1", "resultado": "VENCEDOR"},
+            {"cnpj": "", "razao_social": "BETA", "lance": None, "resultado": None},
+        ],
+        "meta": {"numero": "1/2026"}})
+    r = om.extrair_para_selecao("x.pdf")
+    assert [e["id"] for e in r["empresas"]] == ["cnpj:12345678000199", "nome:BETA"]
+    assert r["empresas"][0]["razao_social"] == "ALFA"
+    assert r["meta"]["numero"] == "1/2026"
+
+
+def test_investigar_filtra_selecionadas(monkeypatch):
+    # Só as empresas selecionadas entram no pipeline; as demais somem por completo.
+    monkeypatch.setattr(om, "extrair_licitantes", lambda p, nome_original=None, texto=None: {
+        "empresas": [
+            {"cnpj": "11111111000111", "razao_social": "ALFA"},
+            {"cnpj": "22222222000122", "razao_social": "BETA"},
+            {"cnpj": "33333333000133", "razao_social": "GAMA"},
+        ],
+        "meta": {"numero": "9/2026"}})
+    monkeypatch.setattr(om, "_hash_arquivo", lambda p: ("sha-fake", 10))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, somente_gratis=False:
+                        ({"cnpj": cnpj, "razao_social": razao, "qsa": []}, False))
+    monkeypatch.setattr(om, "_enriquecer_dominios", lambda dados, conn: None)
+    monkeypatch.setattr(om, "investigar_socios", lambda dados, conn=None, somente_gratis=False: {})
+    capturado = {}
+    def fake_grafo(dados, exp):
+        capturado["dados"] = dados
+        return {"empresas": dados}
+    monkeypatch.setattr(om, "construir_grafo", fake_grafo)
+    monkeypatch.setattr(om, "calcular_score",
+                        lambda g: {"score_geral": 0, "alertas": [], "ruleset_version": "t"})
+    monkeypatch.setattr(om, "gerar_laudo", lambda g, s, m: "laudo")
+
+    art = om.investigar("x.pdf", persistir=False, usar_banco=False,
+                        selecionar=["cnpj:11111111000111", "cnpj:33333333000133"])
+    cnpjs = [d["cnpj"] for d in capturado["dados"]]
+    assert cnpjs == ["11111111000111", "33333333000133"]  # BETA ficou de fora
+    assert art["grafo"]["empresas"] == capturado["dados"]
+
+
 def test_persistir_artefato(tmp_path):
     artefato = {"execution": {"id": "abc-123"}, "x": 1}
     caminho = om._persistir_artefato(artefato, dir_saida=str(tmp_path))

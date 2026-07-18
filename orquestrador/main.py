@@ -41,13 +41,63 @@ CACHE_MAX_IDADE_DIAS = 90
 SCHEMA_VERSION = "investigation_result.v1"
 
 
-def investigar(caminho_pdf: str, aprofundar: bool = False,
+def _ident_empresa(empresa: dict) -> str:
+    """
+    Identidade estável de um licitante para seleção: 'cnpj:<dígitos>' quando há
+    CNPJ, senão 'nome:<RAZÃO SOCIAL EM CAIXA>'. É a chave que a fase de extração
+    devolve ao painel e que o filtro de seleção compara — sem ambiguidade.
+    """
+    cnpj = "".join(c for c in (empresa.get("cnpj") or "") if c.isdigit())
+    if cnpj:
+        return "cnpj:" + cnpj
+    return "nome:" + (empresa.get("razao_social") or "").strip().upper()
+
+
+def extrair_para_selecao(caminho_pdf: str = None, nome_original: str = None,
+                         texto: str = None) -> dict:
+    """
+    Fase 1 (rápida) do fluxo com seleção: só extrai os licitantes do documento
+    (PDF ou texto colado) e os devolve para o painel montar a janela de seleção.
+    Não faz consulta externa nem enriquecimento. Cada empresa vem com um `id`
+    estável (ver _ident_empresa).
+    """
+    reset_telemetria()
+    cache.configurar("off")
+    licitantes = extrair_licitantes(caminho_pdf, nome_original=nome_original, texto=texto)
+    empresas = [{
+        "id": _ident_empresa(e),
+        "cnpj": e.get("cnpj") or "",
+        "razao_social": e.get("razao_social") or "",
+        "lance": e.get("lance"),
+        "resultado": e.get("resultado"),
+    } for e in licitantes.get("empresas", [])]
+    return {"empresas": empresas, "meta": licitantes.get("meta") or {}}
+
+
+def _eh_scp(nome: str) -> bool:
+    """True se a razão social identifica uma SCP (Sociedade em Conta de
+    Participação). Casa "SCP" como token isolado, evitando falsos positivos
+    dentro de outras palavras."""
+    return "SCP" in (nome or "").upper().split()
+
+
+def _remover_scp_expansao(expansao_socios: dict) -> dict:
+    """Remove empresas externas SCP dos resultados da busca reversa, para que
+    não entrem no grafo, no score nem no organograma."""
+    return {
+        chave: [e for e in (lst or []) if not _eh_scp(e.get("razao_social", ""))]
+        for chave, lst in (expansao_socios or {}).items()
+    }
+
+
+def investigar(caminho_pdf: str = None, aprofundar: bool = False,
                limite_aprofundamento: int = 30, persistir: bool = True,
                gravar_cache: bool = False, replay_store: dict = None,
                usar_banco: bool = False, nome_original: str = None,
                certidoes_pdfs: list = None, api_certidoes: bool = False,
                profundidade: int = 0, orcamento_consultas: int = 120,
-               somente_gratis: bool = False) -> dict:
+               somente_gratis: bool = False, selecionar: list = None,
+               texto: str = None, ignorar_scp: bool = False) -> dict:
     """
     Pipeline completo de investigação.
     Retorna um artefato `investigation_result.v1` (schema versionado, com
@@ -77,173 +127,203 @@ def investigar(caminho_pdf: str, aprofundar: bool = False,
     # O cache de banco só atua no modo "off": em record perderíamos a chamada na
     # trilha; em replay a resposta tem de vir do store gravado.
     conn = db.conectar() if (usar_banco and replay_store is None and not gravar_cache) else None
-    warnings = []
-    execucao_id = str(uuid.uuid4())
-    started_at = _agora()
-    pdf_sha256, pdf_bytes = _hash_arquivo(caminho_pdf)
+    try:
+        warnings = []
+        execucao_id = str(uuid.uuid4())
+        started_at = _agora()
+        # Hash de integridade do input: do arquivo (PDF) ou dos bytes do texto colado.
+        if texto is not None:
+            _b = texto.encode("utf-8")
+            pdf_sha256, pdf_bytes = hashlib.sha256(_b).hexdigest(), len(_b)
+            fonte_nome = nome_original or "texto-colado"
+        else:
+            pdf_sha256, pdf_bytes = _hash_arquivo(caminho_pdf)
+            fonte_nome = nome_original or os.path.basename(caminho_pdf)
 
-    print(f"\n[1/5] Extraindo licitantes de {caminho_pdf}...")
-    licitantes = extrair_licitantes(caminho_pdf, nome_original=nome_original)
-    print(f"      → {len(licitantes['empresas'])} empresas encontradas")
+        print(f"\n[1/5] Extraindo licitantes de {'texto colado' if texto is not None else caminho_pdf}...")
+        licitantes = extrair_licitantes(caminho_pdf, nome_original=nome_original, texto=texto)
+        # Fluxo com seleção: analisa só as empresas escolhidas no painel (as demais
+        # ficam totalmente fora da rede e do score). `selecionar` é uma lista de ids
+        # de _ident_empresa; None significa "todas" (comportamento original).
+        if selecionar is not None:
+            alvo = set(selecionar)
+            todas = licitantes["empresas"]
+            licitantes["empresas"] = [e for e in todas if _ident_empresa(e) in alvo]
+            encontrados = {_ident_empresa(e) for e in licitantes["empresas"]}
+            for faltante in sorted(alvo - encontrados):
+                warnings.append(f"Empresa selecionada não reencontrada na extração: {faltante}")
+            if not licitantes["empresas"]:
+                warnings.append("Nenhuma das empresas selecionadas foi reencontrada — "
+                                "investigação sem licitantes.")
+        print(f"      → {len(licitantes['empresas'])} empresas encontradas")
 
-    print("\n[2/5] Consultando CNPJá para cada licitante...")
-    dados_empresas = []
-    for empresa in licitantes["empresas"]:
-        cnpj = empresa.get("cnpj")
-        # Documentos de "resultado" muitas vezes trazem só o nome, sem CNPJ.
-        # Sem CNPJ não há como puxar o QSA — registra a empresa, avisa e segue.
-        if not "".join(c for c in (cnpj or "") if c.isdigit()):
-            aviso = f"Empresa '{empresa.get('razao_social', 'N/A')}' sem CNPJ no documento — enriquecimento e busca de sócios pulados."
-            warnings.append(aviso)
-            dados_empresas.append({
-                "cnpj": cnpj or "",
-                "razao_social": empresa.get("razao_social", ""),
-                "qsa": [],
-                "endereco": "",
-                "fonte": "sem_cnpj",
-                "lance": empresa.get("lance"),
-                "resultado": empresa.get("resultado"),
-            })
-            print(f"      → [sem CNPJ] {empresa.get('razao_social', 'N/A')}")
-            continue
-        dados, do_cache = _cnpj_com_cache(conn, cnpj, empresa.get("razao_social"),
-                                          somente_gratis=somente_gratis)
-        dados["lance"] = empresa.get("lance")
-        dados["resultado"] = empresa.get("resultado")
-        dados_empresas.append(dados)
-        print(f"      → {cnpj} — {dados.get('razao_social', 'N/A')}"
-              + (" [cache]" if do_cache else ""))
-
-    print("\n[2.5] Enriquecendo domínios de e-mail (registro.br)...")
-    _enriquecer_dominios(dados_empresas, conn)
-
-    if certidoes_pdfs or api_certidoes:
-        print("\n[2.6] Analisando certidões de regularidade fiscal...")
-        warnings.extend(_enriquecer_certidoes(dados_empresas, certidoes_pdfs,
-                                              licitantes.get("meta"), usar_api=api_certidoes))
-
-    rede = None
-    if profundidade and profundidade >= 1:
-        print(f"\n[3/5] Expandindo rede societária recursiva "
-              f"({profundidade} nível(is), "
-              + ("100% gratuito" if somente_gratis
-                 else f"orçamento {orcamento_consultas} consultas") + ")...")
-        rede = expandir_rede(dados_empresas, profundidade, orcamento_consultas,
-                             conn=conn, somente_gratis=somente_gratis)
-        # Compatibilidade: o nível 1 alimenta as estruturas que o grafo, o
-        # scoring e o cruzamento já usam (expansao_socios / aprofundamento).
-        expansao_socios = {}
-        for chave, p in rede["pessoas"].items():
-            if p["nivel"] != 1:
+        print("\n[2/5] Consultando CNPJá para cada licitante...")
+        dados_empresas = []
+        for empresa in licitantes["empresas"]:
+            cnpj = empresa.get("cnpj")
+            # Documentos de "resultado" muitas vezes trazem só o nome, sem CNPJ.
+            # Sem CNPJ não há como puxar o QSA — registra a empresa, avisa e segue.
+            if not "".join(c for c in (cnpj or "") if c.isdigit()):
+                aviso = f"Empresa '{empresa.get('razao_social', 'N/A')}' sem CNPJ no documento — enriquecimento e busca de sócios pulados."
+                warnings.append(aviso)
+                dados_empresas.append({
+                    "cnpj": cnpj or "",
+                    "razao_social": empresa.get("razao_social", ""),
+                    "qsa": [],
+                    "endereco": "",
+                    "fonte": "sem_cnpj",
+                    "lance": empresa.get("lance"),
+                    "resultado": empresa.get("resultado"),
+                })
+                print(f"      → [sem CNPJ] {empresa.get('razao_social', 'N/A')}")
                 continue
-            expansao_socios[chave] = [
-                {"cnpj": raiz, "razao_social": rede["empresas"].get(raiz, {}).get("razao_social", ""),
-                 "qualificacao": q, "data_entrada": ""}
-                for raiz, q in p["empresas"].items()
-                if rede["empresas"].get(raiz, {}).get("nivel", 0) > 0
-            ]
-        grafo = construir_grafo(dados_empresas, expansao_socios)
-        grafo["aprofundamento"] = {
-            info["cnpj"]: {"razao_social": info["razao_social"],
-                           "qsa": info.get("qsa") or [], "fonte": info.get("fonte")}
-            for raiz, info in rede["empresas"].items()
-            if info["nivel"] > 0 and info.get("qsa") is not None
-        }
-        grafo["rede_profunda"] = rede
-        if rede["truncado"]:
-            warnings.append(f"Expansão da rede truncada no orçamento "
-                            f"({rede['consultas_pagas']}/{rede['orcamento']} consultas pagas).")
-        if rede.get("falhas_reversa"):
-            warnings.append(f"{rede['falhas_reversa']} busca(s) reversa(s) falharam "
-                            f"(provável rate limit) — não contadas no orçamento.")
-    elif somente_gratis:
-        print("\n[3/5] Modo 100% gratuito — busca reversa só do cache (sem custo)...")
-        expansao_socios = investigar_socios(dados_empresas, conn=conn, somente_gratis=True)
-        grafo = construir_grafo(dados_empresas, expansao_socios)
-    else:
-        print("\n[3/5] Investigando sócios (busca reversa)...")
-        expansao_socios = investigar_socios(dados_empresas, conn=conn)
-        grafo = construir_grafo(dados_empresas, expansao_socios)
+            dados, do_cache = _cnpj_com_cache(conn, cnpj, empresa.get("razao_social"),
+                                              somente_gratis=somente_gratis)
+            dados["lance"] = empresa.get("lance")
+            dados["resultado"] = empresa.get("resultado")
+            dados_empresas.append(dados)
+            print(f"      → {cnpj} — {dados.get('razao_social', 'N/A')}"
+                  + (" [cache]" if do_cache else ""))
 
-        if aprofundar:
-            print("\n[3.5] Aprofundando rede externa (SCPs via BrasilAPI grátis)...")
-            grafo["aprofundamento"] = aprofundar_rede(grafo, limite=limite_aprofundamento, conn=conn)
+        print("\n[2.5] Enriquecendo domínios de e-mail (registro.br)...")
+        _enriquecer_dominios(dados_empresas, conn)
 
-    print("\n[4/5] Calculando score de conluio...")
-    score = calcular_score(grafo)
-    print(f"      → Score: {score['score_geral']} | Alertas: {len(score['alertas'])}")
+        if certidoes_pdfs or api_certidoes:
+            print("\n[2.6] Analisando certidões de regularidade fiscal...")
+            warnings.extend(_enriquecer_certidoes(dados_empresas, certidoes_pdfs,
+                                                  licitantes.get("meta"), usar_api=api_certidoes))
 
-    print("\n[5/5] Gerando laudo...")
-    laudo_texto = gerar_laudo(grafo, score, licitantes["meta"])
+        rede = None
+        if profundidade and profundidade >= 1:
+            print(f"\n[3/5] Expandindo rede societária recursiva "
+                  f"({profundidade} nível(is), "
+                  + ("100% gratuito" if somente_gratis
+                     else f"orçamento {orcamento_consultas} consultas") + ")...")
+            rede = expandir_rede(dados_empresas, profundidade, orcamento_consultas,
+                                 conn=conn, somente_gratis=somente_gratis)
+            # Compatibilidade: o nível 1 alimenta as estruturas que o grafo, o
+            # scoring e o cruzamento já usam (expansao_socios / aprofundamento).
+            expansao_socios = {}
+            for chave, p in rede["pessoas"].items():
+                if p["nivel"] != 1:
+                    continue
+                expansao_socios[chave] = [
+                    {"cnpj": raiz, "razao_social": rede["empresas"].get(raiz, {}).get("razao_social", ""),
+                     "qualificacao": q, "data_entrada": ""}
+                    for raiz, q in p["empresas"].items()
+                    if rede["empresas"].get(raiz, {}).get("nivel", 0) > 0
+                ]
+            if ignorar_scp:
+                expansao_socios = _remover_scp_expansao(expansao_socios)
+            grafo = construir_grafo(dados_empresas, expansao_socios)
+            grafo["aprofundamento"] = {
+                info["cnpj"]: {"razao_social": info["razao_social"],
+                               "qsa": info.get("qsa") or [], "fonte": info.get("fonte")}
+                for raiz, info in rede["empresas"].items()
+                if info["nivel"] > 0 and info.get("qsa") is not None
+                and not (ignorar_scp and _eh_scp(info.get("razao_social", "")))
+            }
+            grafo["rede_profunda"] = rede
+            if rede["truncado"]:
+                warnings.append(f"Expansão da rede truncada no orçamento "
+                                f"({rede['consultas_pagas']}/{rede['orcamento']} consultas pagas).")
+            if rede.get("falhas_reversa"):
+                warnings.append(f"{rede['falhas_reversa']} busca(s) reversa(s) falharam "
+                                f"(provável rate limit) — não contadas no orçamento.")
+        elif somente_gratis:
+            print("\n[3/5] Modo 100% gratuito — busca reversa só do cache (sem custo)...")
+            expansao_socios = investigar_socios(dados_empresas, conn=conn, somente_gratis=True)
+            if ignorar_scp:
+                expansao_socios = _remover_scp_expansao(expansao_socios)
+            grafo = construir_grafo(dados_empresas, expansao_socios)
+        else:
+            print("\n[3/5] Investigando sócios (busca reversa)...")
+            expansao_socios = investigar_socios(dados_empresas, conn=conn)
+            if ignorar_scp:
+                expansao_socios = _remover_scp_expansao(expansao_socios)
+            grafo = construir_grafo(dados_empresas, expansao_socios)
 
-    # Monta o artefato versionado com a trilha de execução.
-    chamadas_llm = telemetria()
-    por_finalidade = {c["purpose"]: c for c in chamadas_llm}
-    call_extr = por_finalidade.get("extracao")
-    call_laudo = por_finalidade.get("laudo")
+            if aprofundar and not ignorar_scp:
+                print("\n[3.5] Aprofundando rede externa (SCPs via BrasilAPI grátis)...")
+                grafo["aprofundamento"] = aprofundar_rede(grafo, limite=limite_aprofundamento, conn=conn)
 
-    artefato = {
-        "schema_version": SCHEMA_VERSION,
-        "execution": {
-            "id": execucao_id,
-            "started_at": started_at,
-            "finished_at": _agora(),
-            "status": "partial" if warnings else "success",
-            "input_pdf_sha256": pdf_sha256,
-            "input_pdf_bytes": pdf_bytes,
-            "source_file_name": nome_original or os.path.basename(caminho_pdf),
-            "parameters": {
-                "extractor_max_chars": MAX_CHARS,
-                "aprofundar": aprofundar,
-                "limite_aprofundamento": limite_aprofundamento,
-                "profundidade_rede": profundidade or 0,
-                "orcamento_consultas": orcamento_consultas,
-                "somente_gratis": somente_gratis,
-                "api_certidoes": api_certidoes,
-                "certidoes_pdf": len(certidoes_pdfs or []),
-                "usar_banco": usar_banco,
-                "replay": replay_store is not None,
-            },
-            "external_calls": cache.registros(),
-            "components": {
-                "extractor_model": call_extr["model"] if call_extr else None,
-                "laudo_model": call_laudo["model"] if call_laudo else None,
-                "prompt_versions": {
-                    "extractor": EXTRACTOR_PROMPT_VERSION,
-                    "laudo": LAUDO_PROMPT_VERSION,
-                    "certidao": CERTIDAO_PROMPT_VERSION,
+        print("\n[4/5] Calculando score de conluio...")
+        score = calcular_score(grafo)
+        print(f"      → Score: {score['score_geral']} | Alertas: {len(score['alertas'])}")
+
+        print("\n[5/5] Gerando laudo...")
+        laudo_texto = gerar_laudo(grafo, score, licitantes["meta"])
+
+        # Monta o artefato versionado com a trilha de execução.
+        chamadas_llm = telemetria()
+        por_finalidade = {c["purpose"]: c for c in chamadas_llm}
+        call_extr = por_finalidade.get("extracao")
+        call_laudo = por_finalidade.get("laudo")
+
+        artefato = {
+            "schema_version": SCHEMA_VERSION,
+            "execution": {
+                "id": execucao_id,
+                "started_at": started_at,
+                "finished_at": _agora(),
+                "status": "partial" if warnings else "success",
+                "input_pdf_sha256": pdf_sha256,
+                "input_pdf_bytes": pdf_bytes,
+                "source_file_name": fonte_nome,
+                "parameters": {
+                    "extractor_max_chars": MAX_CHARS,
+                    "aprofundar": aprofundar,
+                    "limite_aprofundamento": limite_aprofundamento,
+                    "profundidade_rede": profundidade or 0,
+                    "orcamento_consultas": orcamento_consultas,
+                    "somente_gratis": somente_gratis,
+                    "api_certidoes": api_certidoes,
+                    "certidoes_pdf": len(certidoes_pdfs or []),
+                    "usar_banco": usar_banco,
+                    "replay": replay_store is not None,
                 },
-                "ruleset_version": score.get("ruleset_version"),
-                "llm_calls": chamadas_llm,
+                "external_calls": cache.registros(),
+                "components": {
+                    "extractor_model": call_extr["model"] if call_extr else None,
+                    "laudo_model": call_laudo["model"] if call_laudo else None,
+                    "prompt_versions": {
+                        "extractor": EXTRACTOR_PROMPT_VERSION,
+                        "laudo": LAUDO_PROMPT_VERSION,
+                        "certidao": CERTIDAO_PROMPT_VERSION,
+                    },
+                    "ruleset_version": score.get("ruleset_version"),
+                    "llm_calls": chamadas_llm,
+                },
             },
-        },
-        "licitacao": licitantes["meta"],
-        "grafo": grafo,
-        "score": score,
-        "laudo": {
-            "mode": "llm" if call_laudo else "template",
-            "text": laudo_texto,
-            "provider": call_laudo["provider"] if call_laudo else None,
-            "model": call_laudo["model"] if call_laudo else None,
-            "generated_at": _agora(),
-        },
-        "warnings": warnings,
-    }
+            "licitacao": licitantes["meta"],
+            "grafo": grafo,
+            "score": score,
+            "laudo": {
+                "mode": "llm" if call_laudo else "template",
+                "text": laudo_texto,
+                "provider": call_laudo["provider"] if call_laudo else None,
+                "model": call_laudo["model"] if call_laudo else None,
+                "generated_at": _agora(),
+            },
+            "warnings": warnings,
+        }
 
-    # Em modo record, anexa o store de chamadas para permitir replay posterior.
-    if gravar_cache:
-        artefato["cache_store"] = cache.store()
+        # Em modo record, anexa o store de chamadas para permitir replay posterior.
+        if gravar_cache:
+            artefato["cache_store"] = cache.store()
 
-    if persistir:
-        artefato["execution"]["artifact_path"] = _persistir_artefato(artefato)
-        print(f"      [artefato salvo: {artefato['execution']['artifact_path']}]")
+        if persistir:
+            artefato["execution"]["artifact_path"] = _persistir_artefato(artefato)
+            print(f"      [artefato salvo: {artefato['execution']['artifact_path']}]")
 
-    if conn is not None:
-        db.registrar_execucao(conn, artefato)
-        print("      [execução indexada no banco para cruzamento entre editais]")
-        conn.close()
+        if conn is not None:
+            db.registrar_execucao(conn, artefato)
+            print("      [execução indexada no banco para cruzamento entre editais]")
 
-    return artefato
+        return artefato
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _cnpj_com_cache(conn, cnpj: str, razao_social: str, preferir_gratis: bool = False,
@@ -298,6 +378,11 @@ def _hash_arquivo(caminho: str):
 
 def _persistir_artefato(artefato: dict, dir_saida: str = "execucoes") -> str:
     """Grava o artefato versionado em execucoes/<id>.json e retorna o caminho."""
+    # Ancora o diretório padrão na raiz do repo (não no cwd), como _exportar_frontend
+    # — a trilha de auditoria cai sempre no mesmo lugar, rode de onde rodar.
+    if not os.path.isabs(dir_saida):
+        dir_saida = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), dir_saida)
     os.makedirs(dir_saida, exist_ok=True)
     caminho = os.path.join(dir_saida, f"investigacao_{artefato['execution']['id']}.json")
     with open(caminho, "w", encoding="utf-8") as f:
@@ -481,27 +566,29 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                                   "nivel": nivel, "fonte": None, "qsa": None}
                 empresas_novas.append(raiz)
 
-        # 3) Ficha (QSA) das empresas novas — grátis-primeiro (BrasilAPI).
-        #    Sem a ficha, o nível seguinte não tem sócios para continuar.
-        if nivel < profundidade:
-            for raiz in empresas_novas:
-                info = empresas[raiz]
-                try:
-                    dados, do_cache = _cnpj_com_cache(conn, info["cnpj"],
-                                                      info["razao_social"],
-                                                      preferir_gratis=True,
-                                                      somente_gratis=somente_gratis)
-                except Exception as e:  # noqa: BLE001 — best-effort por empresa
-                    print(f"      [ficha falhou para {info['cnpj']}: {e}]")
-                    continue
-                info["razao_social"] = dados.get("razao_social") or info["razao_social"]
-                info["fonte"] = dados.get("fonte")
-                info["qsa"] = dados.get("qsa", [])
-                if not do_cache and dados.get("fonte") == "cnpja":
-                    consultas_pagas += 1
-                    if consultas_pagas >= orcamento:
-                        truncado = True
-                        break
+        # 3) Ficha (QSA) das empresas novas — grátis-primeiro (BrasilAPI). Busca
+        #    em TODOS os níveis, inclusive o último: mesmo sem uso para expandir
+        #    mais um nível de pessoas, o artefato expõe `rede_profunda.empresas`
+        #    e o usuário espera razão social/QSA reais até a profundidade pedida
+        #    (antes: nível == profundidade ficava com fonte/qsa nulos).
+        for raiz in empresas_novas:
+            info = empresas[raiz]
+            try:
+                dados, do_cache = _cnpj_com_cache(conn, info["cnpj"],
+                                                  info["razao_social"],
+                                                  preferir_gratis=True,
+                                                  somente_gratis=somente_gratis)
+            except Exception as e:  # noqa: BLE001 — best-effort por empresa
+                print(f"      [ficha falhou para {info['cnpj']}: {e}]")
+                continue
+            info["razao_social"] = dados.get("razao_social") or info["razao_social"]
+            info["fonte"] = dados.get("fonte")
+            info["qsa"] = dados.get("qsa", [])
+            if not do_cache and dados.get("fonte") == "cnpja":
+                consultas_pagas += 1
+                if consultas_pagas >= orcamento:
+                    truncado = True
+                    break
 
         print(f"      → nível {nivel}: +{len(pessoas_novas)} pessoa(s), "
               f"+{len(empresas_novas)} empresa(s) | {consultas_pagas}/{orcamento} "
@@ -645,9 +732,13 @@ def _enriquecer_certidoes(dados_empresas: list, certidoes_pdfs: list = None,
         emp.setdefault("certidoes", []).append(registro)
         print(f"      → [pdf] {registro.get('esfera', '?')} de "
               f"{emp.get('razao_social', registro['cnpj'])}: "
-              f"{'regular' if registro.get('regular') else 'irregular'}")
+              f"{_rotulo_regular(registro.get('regular'))}")
 
     # 2) API (Infosimples): completa as esferas que ainda faltam por licitante.
+    # O aviso de token ausente vem ANTES do loop (não repete por CNPJ). A busca em
+    # si é best-effort: sem token, buscar_certidoes_api já devolve [] sem rede.
+    if usar_api and not os.getenv("INFOSIMPLES_TOKEN"):
+        avisos.append("Busca por API solicitada, mas INFOSIMPLES_TOKEN não configurado.")
     if usar_api:
         for emp in dados_empresas:
             cnpj = "".join(c for c in (emp.get("cnpj") or "") if c.isdigit())
@@ -663,16 +754,20 @@ def _enriquecer_certidoes(dados_empresas: list, certidoes_pdfs: list = None,
                 if reg.get("esfera") not in existentes:   # PDF tem prioridade
                     emp.setdefault("certidoes", []).append(reg)
                     print(f"      → [api] {reg.get('esfera')} de "
-                          f"{emp.get('razao_social', cnpj)}: "
-                          f"{'regular' if reg.get('regular') else 'irregular'}")
-        if not os.getenv("INFOSIMPLES_TOKEN"):
-            avisos.append("Busca por API solicitada, mas INFOSIMPLES_TOKEN não configurado.")
+                          f"{emp.get('razao_social', cnpj)}: {_rotulo_regular(reg.get('regular'))}")
 
     data_ref = (meta or {}).get("data")
     for emp in dados_empresas:
         if emp.get("certidoes"):
             emp["regularidade_fiscal"] = resumir_regularidade(emp["certidoes"], data_ref)
     return avisos
+
+
+def _rotulo_regular(regular) -> str:
+    """Rótulo legível do estado de regularidade (True/False/None=indeterminado)."""
+    if regular is None:
+        return "indeterminado"
+    return "regular" if regular else "irregular"
 
 
 def _uf_empresa(emp: dict) -> str:
@@ -816,7 +911,6 @@ def aprofundar_rede(grafo: dict, limite: int = 30, apenas_scp: bool = True, conn
 
 
 if __name__ == "__main__":
-    import sys
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     aprofundar = "--aprofundar" in sys.argv
     frontend = "--frontend" in sys.argv
@@ -827,11 +921,19 @@ if __name__ == "__main__":
     somente_gratis = "--gratis" in sys.argv
     profundidade = 0
     orcamento = 120
+
+    def _arg_int(valor: str, rotulo: str) -> int:
+        try:
+            return int(valor)
+        except ValueError:
+            print(f"Valor inválido para {rotulo}: {valor!r} (esperado inteiro).")
+            sys.exit(2)
+
     for a in sys.argv[1:]:
         if a.startswith("--profundidade="):
-            profundidade = int(a.split("=", 1)[1])
+            profundidade = _arg_int(a.split("=", 1)[1], "--profundidade")
         if a.startswith("--orcamento="):
-            orcamento = int(a.split("=", 1)[1])
+            orcamento = _arg_int(a.split("=", 1)[1], "--orcamento")
     if not args:
         print("Uso: python orquestrador/main.py <caminho_do_pdf> "
               "[--aprofundar] [--frontend] [--gravar-cache] [--pdf] [--banco] "

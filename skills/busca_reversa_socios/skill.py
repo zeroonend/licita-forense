@@ -35,11 +35,12 @@ def buscar_empresas_do_socio(nome: str, cpf_parcial: str = None) -> list:
 
     try:
         data, _ = cache.http_get(f"{CNPJA_BASE}/person", headers=headers, params=params)
+        # Extração dentro do try: resposta 2xx sem corpo JSON (data=None) não deve
+        # estourar AttributeError — vira None ("falha"), o contrato do chamador.
+        return _extrair_empresas(data, cpf_parcial)
     except Exception as e:
         print(f"      [busca reversa falhou para {nome}: {e}]")
         return None
-
-    return _extrair_empresas(data, cpf_parcial)
 
 
 def _cpf_meio(valor: str) -> str:
@@ -60,11 +61,16 @@ def _extrair_empresas(data: dict, cpf_parcial: str = None) -> list:
     alvo = _cpf_meio(cpf_parcial)
     empresas = []
     vistos = set()
-    for rec in data.get("records", []):
+    for rec in (data or {}).get("records", []):
         # Desambiguação: se temos os 6 dígitos do alvo e do registro, exigir match.
         rec_meio = _cpf_meio(rec.get("taxId"))
         if alvo and rec_meio and alvo != rec_meio:
             continue
+        # `desambiguado` = True quando não havia CPF-alvo (nada a desambiguar) ou
+        # quando o CPF bateu. False quando havia alvo mas o registro veio sem taxId:
+        # pode ser homônimo. Fica marcado para o chamador ponderar (não afirmamos
+        # o vínculo como certo só por coincidência de nome).
+        desambiguado = (not alvo) or bool(rec_meio)
         for m in rec.get("membership", []):
             comp = m.get("company", {})
             cnpj_raiz = comp.get("id", "")  # 8 dígitos (raiz do CNPJ)
@@ -76,5 +82,6 @@ def _extrair_empresas(data: dict, cpf_parcial: str = None) -> list:
                 "razao_social": comp.get("name", ""),
                 "qualificacao": m.get("role", {}).get("text", ""),
                 "data_entrada": m.get("since", ""),
+                "desambiguado": desambiguado,
             })
     return empresas

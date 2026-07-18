@@ -222,6 +222,7 @@ def _rede_profunda(pdf, grafo):
         if e.get("nivel", 0) > 0:
             por_nivel[e["nivel"]] = por_nivel.get(e["nivel"], 0) + 1
     niveis = ", ".join(f"nível {n}: {q} empresa(s)" for n, q in sorted(por_nivel.items()))
+    pdf.set_x(pdf.l_margin)
     pdf.multi_cell(0, 5, _s(
         f"Expansão recursiva com profundidade {rede['profundidade']} — "
         f"{len(rede.get('pessoas') or {})} pessoa(s) mapeada(s); {niveis or 'sem empresas novas'}. "
@@ -238,6 +239,10 @@ def _rede_profunda(pdf, grafo):
         pdf.set_text_color(0, 0, 0)
         pdf.set_font("Helvetica", "", 8.5)
         for cx in indiretas[:10]:
+            # multi_cell deixa o X na margem direita ao terminar; sem resetar, a
+            # 2ª iteração teria largura disponível 0 e o fpdf estouraria
+            # ("Not enough horizontal space to render a single character").
+            pdf.set_x(pdf.l_margin)
             pdf.multi_cell(0, 4.5, _s(
                 f"- {cx['saltos']} saltos: " + " > ".join(cx.get("caminho", []))))
     pdf.ln(2)

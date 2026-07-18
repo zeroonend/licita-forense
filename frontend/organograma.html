@@ -135,6 +135,21 @@
       font-family: inherit;
     }
     #controles button:hover { border-color: var(--empresa); }
+    #controles .check-controle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    #controles .check-controle:hover { border-color: var(--empresa); }
+    #controles .check-controle input { margin: 0; cursor: pointer; }
     .link { stroke: var(--border); stroke-width: 1.5px; }
     .link.suspeito { stroke: var(--vinculo); stroke-width: 2.5px; stroke-dasharray: 4 2; }
     .node circle { stroke: var(--bg); stroke-width: 2px; cursor: pointer; }
@@ -148,6 +163,10 @@
        (continuam no tooltip); o botão "Rótulos" os revela. */
     .node text.lbl-ext { opacity: 0; }
     body.show-ext-labels .node text.lbl-ext { opacity: 1; fill: var(--muted); }
+    body.hide-scps .node.scp,
+    body.hide-scps .link.scp { display: none; }
+    body.hide-profunda .node.profunda-lvl,
+    body.hide-profunda .link.profunda-lvl { display: none; }
     .legenda {
       position: absolute;
       bottom: 16px;
@@ -220,6 +239,12 @@
       <button id="btn-zin" title="Aproximar">＋</button>
       <button id="btn-zout" title="Afastar">－</button>
       <button id="btn-labels" title="Mostrar/ocultar nomes das empresas externas">A Rótulos</button>
+      <label class="check-controle" title="Ocultar empresas e grupos SCP do organograma">
+        <input type="checkbox" id="check-hide-scps"> Ocultar SCPs
+      </label>
+      <label class="check-controle" title="Ocultar os níveis profundos da expansão recursiva (mantém licitantes, sócios diretos e vínculos externos)">
+        <input type="checkbox" id="check-hide-profunda"> Ocultar expansão profunda
+      </label>
       <button id="btn-json" title="Baixar o JSON completo desta investigação">⬇ JSON</button>
     </div>
     <div class="legenda">
@@ -301,6 +326,12 @@
     };
     document.getElementById("btn-labels").onclick = () =>
       document.body.classList.toggle("show-ext-labels");
+    document.getElementById("check-hide-scps").onchange = (ev) => {
+      document.body.classList.toggle("hide-scps", ev.target.checked);
+    };
+    document.getElementById("check-hide-profunda").onchange = (ev) => {
+      document.body.classList.toggle("hide-profunda", ev.target.checked);
+    };
 
     document.getElementById("btn-json").onclick = () => {
       if (!dadosAtuais) { alert("Nenhuma investigação carregada."); return; }
@@ -738,39 +769,72 @@
         });
       }
 
-      // Rede profunda (expansão recursiva): desenha SÓ as cadeias de conexão
-      // indireta entre licitantes (6+ saltos) — o resto da rede ficaria poluído;
-      // o resumo completo vai para a barra lateral.
+      // Rede profunda (expansão recursiva): desenha a árvore completa (todos os
+      // níveis pedidos), não só as cadeias de conexão indireta. Nós/links desta
+      // camada levam a classe "profunda-lvl" (ver CSS) para poderem ser ocultados
+      // pelo toggle "Ocultar expansão profunda" quando a rede fica grande.
       const rede = grafo.rede_profunda || {};
-      (rede.conexoes_indiretas || []).filter(c => (c.saltos || 0) >= 6).forEach(cx => {
-        const ids = [];
-        (cx.caminho_nos || []).forEach((no, i) => {
-          const rotulo = (cx.caminho || [])[i] || no;
-          if (no.startsWith("E:")) {
-            const r = no.slice(2);
-            // licitante já desenhado? liga nele em vez de duplicar
-            const lic = (grafo.empresas || []).find(e => raiz(e.cnpj) === r);
-            if (lic) { ids.push(idxEmpresa[lic.cnpj]); return; }
-            const id = "prof:" + no;
-            if (!nodes.some(n => n.id === id)) {
-              const info = (rede.empresas || {})[r] || {};
-              nodes.push({ id, tipo: "profunda", label: rotulo,
-                           dados: { ...info, cnpj: info.cnpj || r } });
-            }
-            ids.push(id);
-          } else {
-            const chave = no.slice(2);
-            if (idxSocio[chave]) { ids.push(idxSocio[chave]); return; }
-            const id = "prof:" + no;
-            if (!nodes.some(n => n.id === id)) {
-              const info = (rede.pessoas || {})[chave] || {};
-              nodes.push({ id, tipo: "profunda_socio", label: rotulo, dados: info });
-            }
-            ids.push(id);
-          }
+      const redePessoas = rede.pessoas || {};
+      const redeEmpresas = rede.empresas || {};
+
+      // Resolve o id de nó de uma empresa da rede profunda, reaproveitando o nó
+      // já desenhado se ela for um dos licitantes do edital (raiz em comum).
+      const profEmpresaId = (raizId) => {
+        const lic = (grafo.empresas || []).find(e => raiz(e.cnpj) === raizId);
+        if (lic) return idxEmpresa[lic.cnpj];
+        return "profE:" + raizId;
+      };
+      const profPessoaId = (chave) => idxSocio[chave] || ("profP:" + chave);
+
+      Object.entries(redeEmpresas).forEach(([raizId, info]) => {
+        if (!info || !info.nivel) return;  // nível 0 = o próprio licitante, já desenhado
+        const id = profEmpresaId(raizId);
+        if (id.startsWith("profE:") && !nodes.some(n => n.id === id)) {
+          nodes.push({
+            id, tipo: "profunda",
+            label: truncar(info.razao_social || raizId, 22),
+            dados: { ...info, cnpj: info.cnpj || raizId },
+            profunda: true
+          });
+        }
+      });
+
+      const linksVistos = new Set();  // evita duplicar aresta pessoa↔empresa
+      Object.entries(redePessoas).forEach(([chave, p]) => {
+        if (!p) return;
+        const id = profPessoaId(chave);
+        if (id.startsWith("profP:") && !nodes.some(n => n.id === id)) {
+          nodes.push({
+            id, tipo: "profunda_socio",
+            label: truncar(p.nome || chave, 20),
+            dados: p, profunda: true
+          });
+        }
+        Object.keys(p.empresas || {}).forEach(raizId => {
+          const empId = profEmpresaId(raizId);
+          if (!nodes.some(n => n.id === empId)) return;  // empresa nível 0 sem nó próprio
+          const parKey = id < empId ? id + "|" + empId : empId + "|" + id;
+          if (linksVistos.has(parKey)) return;
+          linksVistos.add(parKey);
+          const desconhecida = id.startsWith("profP:") || empId.startsWith("profE:");
+          links.push({ source: id, target: empId, suspeito: false, profunda: desconhecida });
         });
+      });
+
+      // Cadeias de conexão indireta (6+ saltos) recebem destaque visual (suspeito).
+      (rede.conexoes_indiretas || []).forEach(cx => {
+        const ids = (cx.caminho_nos || []).map(no => no.startsWith("E:")
+          ? profEmpresaId(no.slice(2)) : profPessoaId(no.slice(2)));
         for (let i = 0; i + 1 < ids.length; i++) {
-          links.push({ source: ids[i], target: ids[i + 1], suspeito: true, profunda: true });
+          const a = ids[i], b = ids[i + 1];
+          const parKey = a < b ? a + "|" + b : b + "|" + a;
+          const existente = links.find(l => {
+            const la = typeof l.source === "string" ? l.source : l.source.id;
+            const lb = typeof l.target === "string" ? l.target : l.target.id;
+            const k = la < lb ? la + "|" + lb : lb + "|" + la;
+            return k === parKey;
+          });
+          if (existente) existente.suspeito = true;
         }
       });
 
@@ -791,13 +855,20 @@
         .force("x", d3.forceX(width / 2).strength(0.05))
         .force("y", d3.forceY(height / 2).strength(0.05));
 
+      const ehNoSCP = (d) => d.tipo === "scp_grupo" ||
+        (d.tipo === "externa" && /\bSCP\b/i.test(d.dados && d.dados.razao_social || ""));
+
+      const ehNoProfunda = (d) => d && d.profunda;
+
       const link = g.append("g").selectAll("line")
         .data(links).join("line")
-        .attr("class", d => "link" + (d.suspeito ? " suspeito" : ""));
+        .attr("class", d => "link" + (d.suspeito ? " suspeito" : "") +
+          (d.scp || ehNoSCP(d.source) || ehNoSCP(d.target) ? " scp" : "") +
+          (d.profunda || ehNoProfunda(d.source) || ehNoProfunda(d.target) ? " profunda-lvl" : ""));
 
       const node = g.append("g").selectAll("g")
         .data(nodes).join("g")
-        .attr("class", "node")
+        .attr("class", d => "node" + (ehNoSCP(d) ? " scp" : "") + (ehNoProfunda(d) ? " profunda-lvl" : ""))
         .call(d3.drag()
           .on("start", dragStart)
           .on("drag", dragging)

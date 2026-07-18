@@ -51,7 +51,9 @@ def _vcard_fn(ent: dict) -> str:
     va = ent.get("vcardArray")
     if va and len(va) > 1:
         for item in va[1]:
-            if item and item[0] == "fn":
+            # jCard: [nome, params, tipo, valor]. Um vcard malformado (< 4 itens)
+            # não pode estourar IndexError — só ignoramos a entrada.
+            if item and len(item) > 3 and item[0] == "fn":
                 return item[3]
     return None
 

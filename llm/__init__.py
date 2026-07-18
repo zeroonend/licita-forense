@@ -13,6 +13,7 @@ Uso:
     res.model     # id do modelo efetivamente usado
 """
 import os
+import threading
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -34,17 +35,25 @@ class LLMResult:
 
 # Telemetria das chamadas LLM da execução corrente — para a trilha auditável.
 # O orquestrador chama reset_telemetria() no início e telemetria() no fim.
-_telemetria = []
+# Thread-local: o servidor web roda investigações em threads paralelas e cada uma
+# precisa da SUA trilha isolada (senão a auditoria de uma contamina a da outra).
+_local = threading.local()
+
+
+def _tel() -> list:
+    if not hasattr(_local, "telemetria"):
+        _local.telemetria = []
+    return _local.telemetria
 
 
 def reset_telemetria():
     """Zera o registro de chamadas LLM (chamar no início de cada execução)."""
-    _telemetria.clear()
+    _tel().clear()
 
 
 def telemetria() -> list:
     """Retorna cópia dos registros de chamadas LLM da execução corrente."""
-    return list(_telemetria)
+    return list(_tel())
 
 
 def gerar_texto(prompt: str, max_tokens: int = 2000, temperature: float = 0,
@@ -96,7 +105,7 @@ def _chamar_provedores(prompt: str, max_tokens: int, temperature: float) -> LLMR
 
 
 def _registrar(res: LLMResult, purpose: str, max_tokens: int) -> LLMResult:
-    _telemetria.append({
+    _tel().append({
         "purpose": purpose,
         "provider": res.provider,
         "model": res.model,
@@ -114,7 +123,13 @@ def _anthropic(prompt: str, max_tokens: int, temperature: float) -> LLMResult:
         temperature=temperature,
         messages=[{"role": "user", "content": prompt}],
     )
-    return LLMResult(resp.content[0].text, "anthropic", ANTHROPIC_MODEL)
+    # Concatena só os blocos de texto (a resposta pode não começar por texto, ou
+    # vir vazia se cortada). Vazio → falha do provedor, cai para o fallback.
+    texto = "".join(b.text for b in (resp.content or [])
+                    if getattr(b, "type", None) == "text" and getattr(b, "text", None))
+    if not texto:
+        raise RuntimeError("Anthropic retornou resposta sem conteúdo de texto.")
+    return LLMResult(texto, "anthropic", ANTHROPIC_MODEL)
 
 
 def _gemini(prompt: str, max_tokens: int, temperature: float) -> LLMResult:
@@ -133,7 +148,18 @@ def _gemini(prompt: str, max_tokens: int, temperature: float) -> LLMResult:
             resp = client.models.generate_content(
                 model=GEMINI_MODEL, contents=prompt, config=config
             )
-            return LLMResult(resp.text, "gemini", GEMINI_MODEL)
+            texto = resp.text
+            if not texto:
+                # Bloqueio por filtro de segurança ou corte por max_output_tokens
+                # sem texto: NÃO devolve None (estouraria .strip() a jusante) — trata
+                # como falha. finish_reason não casa 503/429, então não faz retry.
+                motivo = ""
+                try:
+                    motivo = str(getattr(resp.candidates[0], "finish_reason", "") or "")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise RuntimeError(f"Gemini retornou resposta vazia (finish_reason={motivo}).")
+            return LLMResult(texto, "gemini", GEMINI_MODEL)
         except Exception as e:
             transitorio = any(s in str(e) for s in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED"))
             if transitorio and i < tentativas - 1:

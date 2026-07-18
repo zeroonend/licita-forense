@@ -17,8 +17,10 @@ def gerar_laudo(grafo: dict, score: dict, meta: dict) -> str:
         "licitacao": meta,
         "empresas": [
             {
-                "cnpj": e["cnpj"],
-                "razao_social": e["razao_social"],
+                # .get() em tudo: a extração pode devolver cnpj/razao_social nulos
+                # (documentado no scoring) — indexação direta abortaria o laudo.
+                "cnpj": e.get("cnpj"),
+                "razao_social": e.get("razao_social"),
                 "resultado": e.get("resultado"),
                 "lance": e.get("lance"),
                 "situacao": e.get("situacao"),
@@ -26,9 +28,9 @@ def gerar_laudo(grafo: dict, score: dict, meta: dict) -> str:
                 "endereco": e.get("endereco"),
                 "socios": e.get("qsa", [])
             }
-            for e in grafo["empresas"]
+            for e in grafo.get("empresas", [])
         ],
-        "vinculos_suspeitos": grafo["vinculos_suspeitos"],
+        "vinculos_suspeitos": grafo.get("vinculos_suspeitos", []),
         "score": score
     }, ensure_ascii=False, indent=2)
 

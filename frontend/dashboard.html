@@ -197,6 +197,57 @@
       background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
       border-radius: 7px; padding: 5px 8px; font-size: 13px;
     }
+
+    /* ---------- alternativa: colar texto ---------- */
+    .ou-sep { display: flex; align-items: center; gap: 12px; color: var(--ink-3); font-size: 12px; margin: 16px 0 12px; }
+    .ou-sep::before, .ou-sep::after { content: ""; flex: 1; height: 1px; background: var(--hairline); }
+    .texto-colado {
+      width: 100%; min-height: 92px; resize: vertical;
+      background: var(--surface-2); color: var(--ink); border: 1px solid var(--border);
+      border-radius: 9px; padding: 10px 12px; font-size: 13px; font-family: inherit; line-height: 1.5;
+    }
+    .texto-colado:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .texto-colado::placeholder { color: var(--ink-3); }
+
+    /* ---------- modal de seleção de empresas ---------- */
+    .modal-fundo {
+      position: fixed; inset: 0; background: rgba(0,0,0,.6);
+      display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px;
+    }
+    .modal-fundo.aberto { display: flex; }
+    .modal {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      width: 100%; max-width: 620px; max-height: 86vh; display: flex; flex-direction: column;
+      box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    }
+    .modal h3 { margin: 0; font-size: 16px; }
+    .modal .cab { padding: 20px 22px 8px; }
+    .modal .desc { color: var(--ink-3); font-size: 12.5px; margin: 4px 0 0; }
+    .modal .barra {
+      display: flex; align-items: center; gap: 14px; padding: 10px 22px;
+      border-bottom: 1px solid var(--hairline); font-size: 12.5px; color: var(--ink-2);
+    }
+    .modal .barra a { color: var(--accent-strong); cursor: pointer; }
+    .modal .lista { overflow-y: auto; padding: 8px 12px; flex: 1; }
+    .emp {
+      display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: 9px;
+      cursor: pointer;
+    }
+    .emp:hover { background: var(--surface-2); }
+    .emp input { accent-color: var(--accent); width: 16px; height: 16px; flex: none; cursor: pointer; }
+    .emp .info { min-width: 0; flex: 1; }
+    .emp .nome { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .emp .meta { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
+    .emp .tag {
+      font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 20px; flex: none;
+      background: color-mix(in srgb, var(--baixo) 20%, transparent); color: var(--baixo);
+    }
+    .modal .rodape {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 22px; border-top: 1px solid var(--hairline);
+    }
+    .modal .rodape .cont { font-size: 12.5px; color: var(--ink-3); }
+    .modal .rodape .acoes { display: flex; gap: 10px; }
   </style>
 </head>
 <body>
@@ -244,7 +295,7 @@
     <!-- Nova investigação -->
     <div class="card">
       <h2>Nova investigação</h2>
-      <p class="desc">Envie o PDF do resultado/ata da licitação. Certidões fiscais são opcionais e enriquecem a análise de regularidade.</p>
+      <p class="desc">Envie o PDF do resultado/ata da licitação <b>ou cole o texto</b> com as empresas. Certidões fiscais são opcionais e enriquecem a análise de regularidade.</p>
 
       <div class="zona" id="zona" tabindex="0" role="button"
            aria-label="Enviar PDF do edital: arraste ou clique para escolher">
@@ -260,10 +311,18 @@
       <input type="file" id="pdf" accept="application/pdf" hidden>
       <div class="chips" id="chip-edital"></div>
 
+      <div class="ou-sep"><span>ou cole o texto do documento</span></div>
+      <textarea id="texto" class="texto-colado"
+        placeholder="Cole aqui o conteúdo (lista de empresas, CNPJs, lances e resultado). Usado quando você não tem o PDF."></textarea>
+
       <div class="opcoes">
         <label class="opcao">
           <input type="checkbox" id="aprofundar">
           Aprofundar rede (SCPs)
+        </label>
+        <label class="opcao">
+          <input type="checkbox" id="ignorar-scp">
+          Ignorar SCPs <span class="sub">(não exibir nem aprofundar SCPs)</span>
         </label>
         <label class="opcao">Profundidade da rede
           <select id="profundidade">
@@ -338,8 +397,36 @@
     </div>
   </main>
 
+  <!-- Janela de seleção de empresas (fase 2 do fluxo) -->
+  <div class="modal-fundo" id="modal-selecao">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-titulo">
+      <div class="cab">
+        <h3 id="modal-titulo">Empresas encontradas no documento</h3>
+        <p class="desc" id="modal-desc">Marque as empresas que você quer investigar. As não marcadas ficam totalmente fora da análise (rede e score).</p>
+      </div>
+      <div class="barra">
+        <span id="modal-contagem"></span>
+        <a id="modal-todas">Marcar todas</a>
+        <a id="modal-nenhuma">Desmarcar todas</a>
+      </div>
+      <div class="lista" id="modal-lista"></div>
+      <div class="rodape">
+        <span class="cont" id="modal-sel-cont"></span>
+        <div class="acoes">
+          <button class="ghost" id="modal-cancelar">Cancelar</button>
+          <button class="primario" id="modal-confirmar">Investigar selecionadas</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const $ = s => document.querySelector(s);
+    // Escapa dado de origem não confiável (nome de arquivo enviado, objeto/órgão
+    // do edital vindo do LLM, razão social/nome de sócio de APIs externas) antes
+    // de interpolar em innerHTML. Mesma política de segurança do organograma.html.
+    const esc = v => (v == null ? "" : String(v)).replace(/[&<>"']/g, c =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const fmtData = s => { try { return new Date(s).toLocaleString("pt-BR", {dateStyle:"short", timeStyle:"short"}); } catch { return s || "—"; } };
     const fmtTam = b => b > 1048576 ? (b/1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b/1024)) + " KB";
     const corNivel = n => ({CRITICO:"var(--critico)", ALTO:"var(--alto)", MEDIO:"var(--medio)", BAIXO:"var(--baixo)"})[n] || "var(--ink-3)";
@@ -404,27 +491,146 @@
       $("#status").innerHTML = (girando ? '<span class="spinner" aria-hidden="true"></span>' : "") + `<span>${html}</span>`;
     }
 
+    // Fase 1: sobe o edital e extrai só a lista de empresas; a investigação
+    // completa só dispara depois que o usuário escolhe na janela de seleção.
     async function enviar() {
-      if (!arquivoEdital) { setStatus("Selecione o PDF do edital."); return; }
+      const texto = ($("#texto").value || "").trim();
+      if (!arquivoEdital && !texto) {
+        setStatus("Selecione o PDF do edital ou cole o texto do documento."); return;
+      }
       const fd = new FormData();
-      fd.append("arquivo", arquivoEdital);
+      if (arquivoEdital) fd.append("arquivo", arquivoEdital);   // PDF tem prioridade
+      else fd.append("texto", texto);
       fd.append("aprofundar", $("#aprofundar").checked);
+      fd.append("ignorar_scp", $("#ignorar-scp").checked);
       fd.append("api_certidoes", $("#api-certidoes").checked);
       fd.append("profundidade", $("#profundidade").value);
       fd.append("orcamento", $("#orcamento").value || 120);
       fd.append("somente_gratis", $("#gratis").checked);
       for (const c of arquivosCertidoes) fd.append("certidoes", c);
       $("#enviar").disabled = true;
-      setStatus("Enviando…", true);
+      setStatus("Lendo o documento…", true);
       try {
-        const { job_id } = await fetch("/api/investigacoes", { method: "POST", body: fd }).then(r => {
+        const { extracao_id } = await fetch("/api/extracao", { method: "POST", body: fd }).then(r => {
           if (!r.ok) throw new Error("HTTP " + r.status); return r.json();
         });
+        const empresas = await aguardarExtracao(extracao_id);
+        if (empresas === null) return;          // erro já sinalizado; botão reabilitado
+        if (!empresas.length) {
+          setStatus("Nenhuma empresa foi identificada no documento.");
+          $("#enviar").disabled = false; return;
+        }
+        abrirModal(extracao_id, empresas);       // botão segue desabilitado até fechar/concluir
+      } catch (err) {
+        setStatus("Falha: " + err.message);
+        $("#enviar").disabled = false;
+      }
+    }
+
+    // Teto de espera do polling: se a extração travar no backend (status preso em
+    // "extraindo"), o painel não pode girar para sempre — desiste e reabilita.
+    const EXTRACAO_TIMEOUT_MS = 5 * 60 * 1000;
+
+    function aguardarExtracao(eid) {
+      return new Promise(resolve => {
         const t0 = Date.now();
-        await acompanhar(job_id, t0);
+        const t = setInterval(async () => {
+          const seg = Math.round((Date.now() - t0) / 1000);
+          if (Date.now() - t0 > EXTRACAO_TIMEOUT_MS) {
+            clearInterval(t);
+            setStatus("Tempo esgotado ao ler o documento. Tente novamente.");
+            $("#enviar").disabled = false; resolve(null);
+            return;
+          }
+          const j = await fetch("/api/extracao/" + encodeURIComponent(eid)).then(r => r.json()).catch(() => ({}));
+          if (j.status === "pronto") {
+            clearInterval(t); setStatus(""); resolve(j.empresas || []);
+          } else if (j.status === "erro") {
+            clearInterval(t);
+            setStatus("Erro ao ler o documento: " + (j.erro || "desconhecido"));
+            $("#enviar").disabled = false; resolve(null);
+          } else {
+            setStatus(`Lendo o documento… ${seg}s (identificando licitantes)`, true);
+          }
+        }, 1500);
+      });
+    }
+
+    /* ---------- janela de seleção de empresas ---------- */
+    const fmtCnpj = d => {
+      const s = (d || "").replace(/\D/g, "");
+      return s.length === 14
+        ? s.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, "$1.$2.$3/$4-$5") : (d || "");
+    };
+    const ehVencedor = r => /vencedor|homologad|1[ºo°]\s*lugar|adjudicat/i.test(r || "");
+
+    function abrirModal(extracaoId, empresas) {
+      const lista = $("#modal-lista");
+      lista.innerHTML = "";                       // limpa; conteúdo montado via DOM (sem innerHTML de dado externo)
+      for (const e of empresas) {
+        const row = document.createElement("label");
+        row.className = "emp";
+        const cb = document.createElement("input");
+        cb.type = "checkbox"; cb.checked = true; cb.dataset.id = e.id;
+        cb.addEventListener("change", atualizarContagem);
+        const info = document.createElement("div"); info.className = "info";
+        const nome = document.createElement("div"); nome.className = "nome";
+        nome.textContent = e.razao_social || fmtCnpj(e.cnpj) || "(sem nome)";
+        const meta = document.createElement("div"); meta.className = "meta";
+        const partes = [];
+        if (e.cnpj) partes.push(fmtCnpj(e.cnpj)); else partes.push("sem CNPJ no documento");
+        if (e.lance) partes.push("lance " + e.lance);
+        meta.textContent = partes.join(" · ");
+        info.appendChild(nome); info.appendChild(meta);
+        row.appendChild(cb); row.appendChild(info);
+        if (ehVencedor(e.resultado)) {
+          const tag = document.createElement("span");
+          tag.className = "tag"; tag.textContent = "vencedor";
+          row.appendChild(tag);
+        }
+        lista.appendChild(row);
+      }
+      $("#modal-contagem").textContent = empresas.length + " empresa(s) encontrada(s)";
+      $("#modal-confirmar").dataset.extracao = extracaoId;
+      atualizarContagem();
+      $("#modal-selecao").classList.add("aberto");
+    }
+
+    function atualizarContagem() {
+      const n = $("#modal-lista").querySelectorAll("input:checked").length;
+      $("#modal-sel-cont").textContent = n + " selecionada(s)";
+      $("#modal-confirmar").disabled = n === 0;
+    }
+
+    function marcarTodas(v) {
+      $("#modal-lista").querySelectorAll("input").forEach(c => { c.checked = v; });
+      atualizarContagem();
+    }
+
+    function fecharModal() { $("#modal-selecao").classList.remove("aberto"); }
+
+    function cancelarModal() {
+      fecharModal(); setStatus("Seleção cancelada."); $("#enviar").disabled = false;
+    }
+
+    async function confirmarSelecao() {
+      const extracaoId = $("#modal-confirmar").dataset.extracao;
+      const ids = [...$("#modal-lista").querySelectorAll("input:checked")].map(c => c.dataset.id);
+      if (!ids.length) return;
+      const fd = new FormData();
+      ids.forEach(id => fd.append("selecionados", id));
+      $("#modal-confirmar").disabled = true;
+      try {
+        const { job_id } = await fetch(`/api/extracao/${encodeURIComponent(extracaoId)}/investigar`,
+          { method: "POST", body: fd }).then(r => {
+          if (!r.ok) throw new Error("HTTP " + r.status); return r.json();
+        });
+        fecharModal();
+        await acompanhar(job_id, Date.now());
       } catch (err) {
         setStatus("Falha: " + err.message);
       } finally {
+        $("#modal-confirmar").disabled = false;
         $("#enviar").disabled = false;
       }
     }
@@ -437,7 +643,7 @@
           if (j.status === "concluido") {
             clearInterval(t);
             setStatus(`Concluído em ${seg}s — <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${j.execucao_id}/artefato">abrir organograma</a>`);
-            arquivoEdital = null; arquivosCertidoes = [];
+            arquivoEdital = null; arquivosCertidoes = []; $("#texto").value = "";
             renderEdital(); renderCertidoes();
             carregarTudo(); resolve();
           } else if (j.status === "erro") {
@@ -473,10 +679,10 @@
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>
-            ${e.edital_numero ? `<b>${e.edital_numero}</b>` : '<span class="muted">(não identificado)</span>'}
-            ${arquivo ? `<span class="arquivo" title="arquivo enviado">${arquivo}</span>` : ""}
+            ${e.edital_numero ? `<b>${esc(e.edital_numero)}</b>` : '<span class="muted">(não identificado)</span>'}
+            ${arquivo ? `<span class="arquivo" title="arquivo enviado">${esc(arquivo)}</span>` : ""}
           </td>
-          <td class="muted">${e.orgao || "—"}</td>
+          <td class="muted">${esc(e.orgao) || "—"}</td>
           <td class="num">
             <span class="score">
               <b>${score ?? "—"}</b>
@@ -486,12 +692,12 @@
               </span>` : ""}
             </span>
           </td>
-          <td>${e.nivel_risco ? `<span class="badge n-${nivel}"><i></i>${e.nivel_risco}</span>` : "—"}</td>
+          <td>${e.nivel_risco ? `<span class="badge n-${nivel}"><i></i>${esc(e.nivel_risco)}</span>` : "—"}</td>
           <td class="num">${e.total_alertas ?? "—"}</td>
-          <td class="muted">${fmtData(e.criado_em)}</td>
+          <td class="muted">${esc(fmtData(e.criado_em))}</td>
           <td>
-            <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${e.id}/artefato">Organograma</a>
-            <a class="link" target="_blank" href="/api/investigacoes/${e.id}/laudo.pdf">Laudo PDF</a>
+            <a class="link" target="_blank" href="/static/organograma.html?data=/api/investigacoes/${encodeURIComponent(e.id)}/artefato">Organograma</a>
+            <a class="link" target="_blank" href="/api/investigacoes/${encodeURIComponent(e.id)}/laudo.pdf">Laudo PDF</a>
           </td>`;
         tb.appendChild(tr);
       }
@@ -507,11 +713,11 @@
       for (const r of dados) {
         const tr = document.createElement("tr");
         tr.innerHTML = `
-          <td><span class="pill">${r.papel}</span></td>
-          <td>${r.nome || "—"}</td>
-          <td class="muted">${r.chave || "—"}</td>
-          <td class="num"><b>${r.n_execucoes}</b></td>
-          <td class="num muted">${r.n_editais || 0}</td>`;
+          <td><span class="pill">${esc(r.papel)}</span></td>
+          <td>${esc(r.nome) || "—"}</td>
+          <td class="muted">${esc(r.chave) || "—"}</td>
+          <td class="num"><b>${esc(r.n_execucoes)}</b></td>
+          <td class="num muted">${esc(r.n_editais) || 0}</td>`;
         tb.appendChild(tr);
       }
     }
@@ -526,6 +732,15 @@
     }
 
     $("#enviar").addEventListener("click", enviar);
+    $("#modal-confirmar").addEventListener("click", confirmarSelecao);
+    $("#modal-cancelar").addEventListener("click", cancelarModal);
+    $("#modal-todas").addEventListener("click", () => marcarTodas(true));
+    $("#modal-nenhuma").addEventListener("click", () => marcarTodas(false));
+    // clicar no fundo escuro (fora do card) fecha; Esc também
+    $("#modal-selecao").addEventListener("click", e => { if (e.target.id === "modal-selecao") cancelarModal(); });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && $("#modal-selecao").classList.contains("aberto")) cancelarModal();
+    });
     $("#recarregar-cruz").addEventListener("click", carregarCruzamento);
     $("#min").addEventListener("change", carregarCruzamento);
     const ajustarOrcamento = () => {
@@ -534,6 +749,15 @@
     };
     $("#profundidade").addEventListener("change", ajustarOrcamento);
     $("#gratis").addEventListener("change", ajustarOrcamento);
+    // "Ignorar SCPs" e "Aprofundar rede (SCPs)" são contraditórios: um desativa o outro.
+    const sincronizarScp = () => {
+      const ignorar = $("#ignorar-scp").checked;
+      const aprof = $("#aprofundar");
+      if (ignorar) aprof.checked = false;
+      aprof.disabled = ignorar;
+      aprof.closest(".opcao").style.opacity = ignorar ? ".5" : "";
+    };
+    $("#ignorar-scp").addEventListener("change", sincronizarScp);
     carregarTudo();
   </script>
 </body>

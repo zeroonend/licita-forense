@@ -34,12 +34,25 @@ def _e_administrador(qualificacao: str) -> bool:
     return bool(_RE_ADMIN.search(qualificacao or ""))
 
 
-_RE_VENCEDOR = re.compile(r"vencedor|1[ºo°]\s*lugar|primeiro|adjudicat|homologad", re.IGNORECASE)
+_RE_VENCEDOR = re.compile(
+    r"vencedor|1[ºo°]\s*lugar|primeiro\s+(?:lugar|colocad)|adjudicat|homologad",
+    re.IGNORECASE)
+
+# Frases que NEGAM a vitória e devem prevalecer sobre um match positivo — evita
+# ler "não homologado" ou "primeiro colocado desclassificado" como vencedor
+# (o que dispararia um falso `vencedor_irregular`).
+_RE_NAO_VENCEDOR = re.compile(
+    r"n[ãa]o\s+(?:foi\s+|é\s+)?(?:o\s+|a\s+)?(?:vencedor|homologad|adjudicat|primeiro)"
+    r"|desclassificad|inabilitad|desabilitad|reprovad|perdedor|derrotad",
+    re.IGNORECASE)
 
 
 def _e_vencedor(resultado: str) -> bool:
     """True se o campo 'resultado' indica que a empresa venceu o certame."""
-    return bool(_RE_VENCEDOR.search(resultado or ""))
+    r = resultado or ""
+    if _RE_NAO_VENCEDOR.search(r):
+        return False
+    return bool(_RE_VENCEDOR.search(r))
 
 
 PESOS = {
@@ -116,14 +129,19 @@ def calcular_score(grafo: dict) -> dict:
     # Regra 3: CNPJs sequenciais (8 primeiros dígitos próximos).
     # Só considera empresas com raiz numérica de 8 dígitos; CNPJs vazios/ilegíveis
     # (campo null da extração) são ignorados para não derrubar o pipeline em int().
-    raizes = []
+    # Dedup por raiz: matriz e filiais compartilham a mesma raiz de 8 dígitos e
+    # são a MESMA empresa — não são dois licitantes com CNPJs próximos.
+    raizes_por_raiz = {}
     for emp in empresas:
         raiz = _so_digitos(emp.get("cnpj", ""))[:8]
         if len(raiz) == 8:
-            raizes.append((raiz, emp.get("cnpj", "")))
-    raizes_sorted = sorted(raizes, key=lambda x: x[0])
+            raizes_por_raiz.setdefault(raiz, emp.get("cnpj", ""))
+    raizes_sorted = sorted(raizes_por_raiz.items(), key=lambda x: x[0])
     for i in range(len(raizes_sorted) - 1):
-        if abs(int(raizes_sorted[i][0]) - int(raizes_sorted[i+1][0])) < 1000:
+        # 0 < diff: raízes idênticas (matriz/filial) já foram deduplicadas, mas a
+        # guarda deixa explícito que "sequencial" exige raízes DISTINTAS e próximas.
+        diff = abs(int(raizes_sorted[i][0]) - int(raizes_sorted[i+1][0]))
+        if 0 < diff < 1000:
             alertas.append({
                 "tipo": "cnpj_sequencial",
                 "peso": PESOS["cnpj_sequencial"],

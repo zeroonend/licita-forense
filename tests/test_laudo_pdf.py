@@ -45,6 +45,25 @@ def test_gerar_pdf_sem_alertas(tmp_path):
         assert f.read(5) == b"%PDF-"
 
 
+def test_gerar_pdf_com_rede_profunda_multiplas_conexoes(tmp_path):
+    # Regressão: 2+ conexões indiretas caíam num multi_cell em laço sem resetar o X,
+    # e o fpdf estourava ("Not enough horizontal space to render a single character").
+    art = _artefato()
+    caminho = ["EMPRESA " + "X" * 40 + f" {i}" for i in range(6)]  # nomes longos
+    art["grafo"]["rede_profunda"] = {
+        "profundidade": 3, "pessoas": {"p": 1}, "empresas": {},
+        "consultas_pagas": 5, "orcamento": 10, "truncado": False,
+        "conexoes_indiretas": [
+            {"saltos": 6 + i, "caminho": caminho, "par": ["11111111000111", "22222222000122"]}
+            for i in range(4)
+        ],
+    }
+    out = str(tmp_path / "profunda.pdf")
+    gerar_pdf(art, caminho_saida=out)  # não deve lançar FPDFException
+    with open(out, "rb") as f:
+        assert f.read(5) == b"%PDF-"
+
+
 def test_s_sanitiza_latin1():
     assert _s("traço—e…reticências") == "traço-e...reticências"
     assert _s(None) == ""

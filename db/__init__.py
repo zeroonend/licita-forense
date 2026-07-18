@@ -77,6 +77,9 @@ def conectar(caminho: str = None) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(caminho) or ".", exist_ok=True)
     conn = sqlite3.connect(caminho)
     conn.row_factory = sqlite3.Row
+    # SQLite ignora FKs por padrão; sem isto a FK de `participacoes` é decorativa
+    # e não barra órfãos. Precisa ser ligado por conexão.
+    conn.execute("PRAGMA foreign_keys = ON")
     inicializar(conn)
     return conn
 

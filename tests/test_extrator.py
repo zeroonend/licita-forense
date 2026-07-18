@@ -1,7 +1,23 @@
 """Testes do chunking e da mesclagem da extração (sem LLM)."""
+import types
+
+import extrator.extrator as ext
 from extrator.extrator import (
     _chunks, _chave_empresa, _merge_extracoes, _completar_meta, _norm_numero,
 )
+
+
+def test_extrair_licitantes_por_texto_pula_pdf(monkeypatch):
+    # Modo texto colado: não pode chamar pdfplumber e deve extrair do texto dado.
+    def nao_deve_chamar(_):
+        raise AssertionError("não deveria ler PDF quando texto é fornecido")
+    monkeypatch.setattr(ext, "_extrair_texto_pdf", nao_deve_chamar)
+    monkeypatch.setattr(ext, "gerar_texto", lambda *a, **k: types.SimpleNamespace(
+        text='{"meta": {"numero": "5/2026"}, "empresas": [{"cnpj": "11111111000111", "razao_social": "ALFA"}]}',
+        provider="mock", model="mock"))
+    r = ext.extrair_licitantes(texto="Pregão 5/2026 — ALFA venceu")
+    assert r["meta"]["numero"] == "5/2026"
+    assert r["empresas"][0]["cnpj"] == "11111111000111"
 
 
 def test_completar_meta_numero_por_regex():

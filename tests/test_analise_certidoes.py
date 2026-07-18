@@ -40,7 +40,9 @@ def test_analisar_texto_fallback_regex(monkeypatch):
     r = cert._analisar_texto(texto)
     assert r["cnpj"] == "18946109000181"
     assert r["valida_ate"] == "31/12/2026"
-    assert r["regular"] is False   # sem dado → não assume regular
+    # Falha de parse é indeterminado, NÃO irregular: não pode marcar o vencedor
+    # como irregular por um erro técnico (senão dispara falso vencedor_irregular).
+    assert r["regular"] is None
 
 
 def test_resumir_vazio():
@@ -61,6 +63,17 @@ def test_resumir_irregular():
     r = cert.resumir_regularidade(cs, data_referencia="01/06/2026")
     assert r["regular"] is False
     assert r["irregulares"] == ["municipal"]
+
+
+def test_resumir_indeterminada_nao_e_irregular():
+    # Certidão sem classificação confiável (regular=None) não pode virar irregular
+    # nem confirmar regularidade — resultado indeterminado (None), sem vencedor_irregular.
+    cs = [{"esfera": "federal", "regular": True, "valida_ate": "31/12/2999"},
+          {"esfera": "estadual", "regular": None, "valida_ate": None}]
+    r = cert.resumir_regularidade(cs, data_referencia="01/06/2026")
+    assert r["regular"] is None
+    assert r["irregulares"] == []
+    assert r["indeterminadas"] == ["estadual"]
 
 
 def test_resumir_certidao_vencida_torna_irregular():

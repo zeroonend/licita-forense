@@ -84,7 +84,8 @@ def test_upload_rejeita_nao_pdf(cliente):
 def test_upload_dispara_job_e_indexa(cliente, monkeypatch):
     # pipeline falso: grava no banco e devolve o id, sem tocar em LLM/APIs.
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False,
+                      selecionar=None, texto=None, ignorar_scp=False):
         eid = "job-exec-1"
         conn = db.conectar()
         try:
@@ -115,7 +116,8 @@ def test_upload_com_certidoes_passa_caminhos(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False,
+                      selecionar=None, texto=None, ignorar_scp=False):
         capturado["certidoes"] = list(certidoes_pdfs or [])
         return "exec-cert"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -143,7 +145,8 @@ def test_upload_repassa_flag_api_certidoes(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False,
+                      selecionar=None, texto=None, ignorar_scp=False):
         capturado["api"] = api_certidoes
         return "exec-api"
     monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
@@ -163,7 +166,8 @@ def test_upload_repassa_profundidade_e_orcamento(cliente, monkeypatch):
     capturado = {}
 
     def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
-                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False):
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False,
+                      selecionar=None, texto=None, ignorar_scp=False):
         capturado["prof"] = profundidade
         capturado["orc"] = orcamento
         return "exec-prof"
@@ -199,3 +203,98 @@ def test_artefato_e_laudo_pdf(cliente, tmp_path):
 
 def test_detalhe_404(cliente):
     assert cliente.get("/api/investigacoes/nao-existe").status_code == 404
+
+
+# ---- fluxo com seleção de empresas (extração → janela → investigar) ----
+def _aguardar_extracao(cliente, eid):
+    for _ in range(40):
+        j = cliente.get(f"/api/extracao/{eid}").json()
+        if j["status"] in ("pronto", "erro"):
+            return j
+        time.sleep(0.1)
+    return j
+
+
+def test_extracao_lista_empresas_e_investiga_selecao(cliente, monkeypatch):
+    import orquestrador.main as om
+    # fase 1: extração devolve 3 empresas (sem tocar em LLM)
+    monkeypatch.setattr(om, "extrair_para_selecao", lambda p, nome_original=None, texto=None: {
+        "empresas": [
+            {"id": "cnpj:11111111000111", "cnpj": "11111111000111", "razao_social": "ALFA",
+             "lance": None, "resultado": "VENCEDOR"},
+            {"id": "cnpj:22222222000122", "cnpj": "22222222000122", "razao_social": "BETA",
+             "lance": None, "resultado": None},
+            {"id": "nome:GAMA", "cnpj": "", "razao_social": "GAMA", "lance": None, "resultado": None},
+        ],
+        "meta": {"numero": "9/2026"}})
+    # fase 2: captura o `selecionar` que chega ao pipeline
+    capturado = {}
+    def fake_pipeline(caminho_pdf, aprofundar, nome_original=None, certidoes_pdfs=None,
+                      api_certidoes=False, profundidade=0, orcamento=120, somente_gratis=False,
+                      selecionar=None, texto=None, ignorar_scp=False):
+        capturado["selecionar"] = selecionar
+        return "exec-sel"
+    monkeypatch.setattr(server, "executar_pipeline", fake_pipeline)
+
+    r = cliente.post("/api/extracao",
+                     files={"arquivo": ("edital.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")})
+    assert r.status_code == 200
+    eid = r.json()["extracao_id"]
+
+    j = _aguardar_extracao(cliente, eid)
+    assert j["status"] == "pronto", j
+    assert [e["id"] for e in j["empresas"]] == ["cnpj:11111111000111", "cnpj:22222222000122", "nome:GAMA"]
+
+    # escolhe só ALFA e GAMA
+    r = cliente.post(f"/api/extracao/{eid}/investigar",
+                     data={"selecionados": ["cnpj:11111111000111", "nome:GAMA"]})
+    assert r.status_code == 200
+    job_id = r.json()["job_id"]
+    for _ in range(40):
+        if cliente.get(f"/api/jobs/{job_id}").json()["status"] in ("concluido", "erro"):
+            break
+        time.sleep(0.1)
+    assert capturado["selecionar"] == ["cnpj:11111111000111", "nome:GAMA"]
+
+
+def test_investigar_selecao_sem_marcar_da_400(cliente, monkeypatch):
+    import orquestrador.main as om
+    monkeypatch.setattr(om, "extrair_para_selecao", lambda p, nome_original=None, texto=None:
+                        {"empresas": [{"id": "nome:X", "cnpj": "", "razao_social": "X"}], "meta": {}})
+    r = cliente.post("/api/extracao",
+                     files={"arquivo": ("e.pdf", io.BytesIO(b"%PDF-1.4"), "application/pdf")})
+    eid = r.json()["extracao_id"]
+    _aguardar_extracao(cliente, eid)
+    r = cliente.post(f"/api/extracao/{eid}/investigar", data={"selecionados": []})
+    assert r.status_code == 400
+
+
+def test_investigar_selecao_extracao_inexistente_404(cliente):
+    r = cliente.post("/api/extracao/nao-existe/investigar", data={"selecionados": ["nome:X"]})
+    assert r.status_code == 404
+
+
+# ---- extração a partir de TEXTO colado (sem PDF) ----
+def test_extracao_por_texto_colado(cliente, monkeypatch):
+    import orquestrador.main as om
+    recebido = {}
+    def fake_extrair(caminho_pdf=None, nome_original=None, texto=None):
+        recebido["pdf"] = caminho_pdf
+        recebido["texto"] = texto
+        return {"empresas": [{"id": "nome:ALFA", "cnpj": "", "razao_social": "ALFA",
+                              "lance": None, "resultado": None}], "meta": {}}
+    monkeypatch.setattr(om, "extrair_para_selecao", fake_extrair)
+
+    r = cliente.post("/api/extracao", data={"texto": "Pregao 5/2026 - ALFA venceu com R$ 10"})
+    assert r.status_code == 200
+    eid = r.json()["extracao_id"]
+    j = _aguardar_extracao(cliente, eid)
+    assert j["status"] == "pronto", j
+    assert [e["id"] for e in j["empresas"]] == ["nome:ALFA"]
+    assert recebido["pdf"] is None                       # não gravou/leu PDF
+    assert "ALFA venceu" in recebido["texto"]            # o texto colado chegou ao extrator
+
+
+def test_extracao_sem_pdf_nem_texto_da_400(cliente):
+    r = cliente.post("/api/extracao", data={})
+    assert r.status_code == 400
