@@ -18,7 +18,10 @@ saída versionada e trilha de execução para valor probatório:
 
 ## Skills
 
-- `consulta_cnpj` — wrapper CNPJá: dados da empresa + QSA
+- `consulta_cnpj` — wrapper CNPJá: dados da empresa + QSA. Duas edições
+  (https://cnpja.com/api): comercial (paga, tempo real) e aberta (gratuita,
+  sem chave, ~5 req/min, com e-mail/telefone). Ordem: comercial → aberta →
+  BrasilAPI; no modo gratuito, aberta → BrasilAPI (sem tocar a paga)
 - `busca_reversa_socios` — dado sócio (nome + CPF 6 dígitos), retorna todas as empresas
 - `consulta_dominio` — titular de domínio via RDAP do registro.br (.br)
 - `consulta_contratos_pncp` — dado um CNPJ, todos os contratos públicos
@@ -67,9 +70,10 @@ pip install -r requirements.txt
 python orquestrador/main.py <caminho_do_pdf> [--aprofundar] [--frontend] [--pdf] [--banco] [--api-certidoes]
 ```
 
-`--gratis` roda a investigação em modo **100% gratuito**: fichas só pela
-BrasilAPI e sem busca reversa (CPF → empresas, que é paga). A rede ainda expande
-pelos elos societários PJ; alcance menor, custo zero. No painel é o checkbox
+`--gratis` roda a investigação em modo **100% gratuito**: fichas pela CNPJá
+aberta (com e-mail — regras de domínio funcionam) com fallback BrasilAPI, e sem
+busca reversa (CPF → empresas, que é paga). A rede ainda expande pelos elos
+societários PJ; alcance menor, custo zero. No painel é o checkbox
 "100% gratuito".
 
 `--api-certidoes` busca a regularidade fiscal de cada licitante via Infosimples

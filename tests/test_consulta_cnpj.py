@@ -33,28 +33,44 @@ def test_roteamento_normal_usa_cnpja_primeiro(monkeypatch):
     assert ordem == ["cnpja"]
 
 
-def test_roteamento_normal_cai_para_brasilapi_em_falha(monkeypatch):
+def test_roteamento_normal_cai_para_open_e_brasilapi_em_falha(monkeypatch):
     ordem = []
-    def cnpja_falha(c):
-        ordem.append("cnpja")
-        raise RuntimeError("erro")
-    monkeypatch.setattr(cc, "_consultar_cnpja", cnpja_falha)
+    def falha(nome):
+        def _f(c):
+            ordem.append(nome)
+            raise RuntimeError("erro")
+        return _f
+    monkeypatch.setattr(cc, "_consultar_cnpja", falha("cnpja"))
+    monkeypatch.setattr(cc, "_consultar_cnpja_open", falha("cnpja_open"))
     monkeypatch.setattr(cc, "_consultar_brasilapi", lambda c: (ordem.append("brasilapi"), {"fonte": "brasilapi"})[1])
 
     r = cc.consultar_cnpj("00000000000191", razao_social="NORMAL")
-    assert ordem == ["cnpja", "brasilapi"]
+    assert ordem == ["cnpja", "cnpja_open", "brasilapi"]
     assert r["fonte"] == "brasilapi"
 
 
-def test_somente_gratis_usa_apenas_brasilapi(monkeypatch):
+def test_somente_gratis_usa_open_primeiro_sem_tocar_a_paga(monkeypatch):
     chamadas = []
     def fake_get(url, headers=None, params=None, timeout=15):
         chamadas.append(url)
-        return ({"cnpj": "00000000000191", "razao_social": "X", "qsa": []}, 200)
+        return ({"taxId": "00000000000191", "company": {}, "qsa": []}, 200)
     monkeypatch.setattr(cc.cache, "http_get", fake_get)
     r = cc.consultar_cnpj("00000000000191", razao_social="NORMAL", somente_gratis=True)
-    assert r["fonte"] == "brasilapi"
-    assert all("brasilapi" in u for u in chamadas)   # nunca tocou a CNPJá
+    assert r["fonte"] == "cnpja_open"
+    assert all("open.cnpja.com" in u for u in chamadas)   # nem paga, nem BrasilAPI
+
+
+def test_somente_gratis_cai_para_brasilapi_e_nunca_paga(monkeypatch):
+    ordem = []
+    def open_falha(c):
+        ordem.append("cnpja_open")
+        raise RuntimeError("rate limit")
+    monkeypatch.setattr(cc, "_consultar_cnpja_open", open_falha)
+    monkeypatch.setattr(cc, "_consultar_brasilapi", lambda c: (ordem.append("brasilapi"), {"fonte": "brasilapi"})[1])
+    monkeypatch.setattr(cc, "_consultar_cnpja", lambda c: (_ for _ in ()).throw(AssertionError("tocou a API paga")))
+
+    r = cc.consultar_cnpj("00000000000191", somente_gratis=True)
+    assert ordem == ["cnpja_open", "brasilapi"] and r["fonte"] == "brasilapi"
 
 
 def test_corrigir_texto_mojibake():

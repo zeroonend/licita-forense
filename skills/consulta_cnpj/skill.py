@@ -3,8 +3,14 @@ Skill: consulta_cnpj
 Wrapper da CNPJá API — retorna dados completos da empresa + QSA.
 Fallback para BrasilAPI se CNPJá falhar.
 
+Duas edições da CNPJá (https://cnpja.com/api):
+- comercial (api.cnpja.com, paga, CNPJA_API_KEY) — QSA em tempo real;
+- aberta (open.cnpja.com, gratuita, sem chave, ~5 req/min) — mesmo formato de
+  resposta, dados de cache público. Traz e-mail/telefone, que a BrasilAPI não
+  tem — no modo gratuito é ela que mantém as regras de domínio funcionando.
+
 Roteamento por economia: empresas SCP (Sociedade em Conta de Participação)
-consultam primeiro a BrasilAPI (gratuita), economizando créditos da CNPJá.
+consultam primeiro as fontes gratuitas, economizando créditos da comercial.
 """
 import os
 import re
@@ -15,6 +21,7 @@ import cache
 
 CNPJA_KEY = os.getenv("CNPJA_API_KEY")
 CNPJA_BASE = "https://api.cnpja.com"
+CNPJA_OPEN_BASE = "https://open.cnpja.com"
 BRASILAPI_BASE = "https://brasilapi.com.br/api/cnpj/v1"
 
 _RE_SCP = re.compile(r"\bSCP\b", re.IGNORECASE)
@@ -25,17 +32,22 @@ def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = 
     """
     Consulta dados de uma empresa pelo CNPJ.
 
-    Por padrão tenta CNPJá primeiro (QSA mais rico) e cai para BrasilAPI.
+    Por padrão tenta CNPJá comercial primeiro (QSA mais rico) e cai para as
+    fontes gratuitas (CNPJá aberta, depois BrasilAPI).
     Com `preferir_gratis=True` (ou razão social indicando SCP), inverte a ordem:
-    BrasilAPI (grátis) primeiro, CNPJá apenas como fallback — usado na expansão
-    recursiva da rede, onde o volume de fichas é grande.
-    Com `somente_gratis=True`, usa APENAS a BrasilAPI (zero custo, sem fallback
-    pago) — a BrasilAPI não traz e-mail, então as regras de domínio não disparam.
+    BrasilAPI primeiro (grátis e sem rate limit — é o caminho do volume, na
+    expansão recursiva da rede), CNPJá comercial como fallback.
+    Com `somente_gratis=True`, zero custo e sem fallback pago: CNPJá aberta
+    primeiro (traz e-mail — regras de domínio funcionam), BrasilAPI na falha.
     """
     cnpj_limpo = _limpar_cnpj(cnpj)
 
     if somente_gratis:
-        return _consultar_brasilapi(cnpj_limpo)
+        try:
+            return _consultar_cnpja_open(cnpj_limpo)
+        except Exception as e:
+            print(f"      [CNPJá aberta falhou: {e}] — tentando BrasilAPI...")
+            return _consultar_brasilapi(cnpj_limpo)
 
     if preferir_gratis or _e_scp(razao_social):
         if _e_scp(razao_social):
@@ -49,8 +61,12 @@ def consultar_cnpj(cnpj: str, razao_social: str = None, preferir_gratis: bool = 
     try:
         return _consultar_cnpja(cnpj_limpo)
     except Exception as e:
-        print(f"      [CNPJá falhou: {e}] — tentando BrasilAPI...")
-        return _consultar_brasilapi(cnpj_limpo)
+        print(f"      [CNPJá comercial falhou: {e}] — tentando CNPJá aberta...")
+        try:
+            return _consultar_cnpja_open(cnpj_limpo)
+        except Exception as e2:
+            print(f"      [CNPJá aberta falhou: {e2}] — tentando BrasilAPI...")
+            return _consultar_brasilapi(cnpj_limpo)
 
 
 def _e_scp(razao_social: str) -> bool:
@@ -68,6 +84,14 @@ def _consultar_cnpja(cnpj: str) -> dict:
     headers = {"Authorization": CNPJA_KEY}
     data, _ = cache.http_get(f"{CNPJA_BASE}/office/{cnpj}", headers=headers)
     return _corrigir_texto(_normalizar_cnpja(data))
+
+
+def _consultar_cnpja_open(cnpj: str) -> dict:
+    """Edição aberta da CNPJá: gratuita, sem chave, mesmo formato da comercial."""
+    data, _ = cache.http_get(f"{CNPJA_OPEN_BASE}/office/{cnpj}")
+    ficha = _corrigir_texto(_normalizar_cnpja(data))
+    ficha["fonte"] = "cnpja_open"
+    return ficha
 
 
 def _consultar_brasilapi(cnpj: str) -> dict:
