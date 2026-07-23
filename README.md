@@ -21,6 +21,11 @@ saída versionada e trilha de execução para valor probatório:
 - `consulta_cnpj` — wrapper CNPJá: dados da empresa + QSA
 - `busca_reversa_socios` — dado sócio (nome + CPF 6 dígitos), retorna todas as empresas
 - `consulta_dominio` — titular de domínio via RDAP do registro.br (.br)
+- `consulta_contratos_pncp` — dado um CNPJ, todos os contratos públicos
+  divulgados no PNCP (fornecedor ou órgão comprador). Gratuito, sem chave.
+  Busca textual do portal + conferência do `niFornecedor` no registro oficial
+  (contratos confirmados ganham `verificado`; divergentes são descartados).
+  CLI: `python skills/consulta_contratos_pncp/skill.py <cnpj>`
 - `analise_certidoes` — regularidade fiscal (Federal RFB/PGFN, FGTS, Trabalhista/
   CNDT, Estadual, Municipal). Duas fontes: **upload de PDF** (parse LLM) e **API
   Infosimples** (`buscar_certidoes_api`, devolve o PDF oficial). Federal/FGTS/
@@ -35,6 +40,10 @@ saída versionada e trilha de execução para valor probatório:
 
 - **CNPJá (primário)** — QSA em tempo real, busca reversa de sócios
 - **BrasilAPI (fallback)** — gratuito, dados mensais
+- **PNCP** — contratos públicos por CNPJ (Lei 14.133/2021; cobertura nacional
+  a partir de ~2021, obrigatório desde 2023). Gratuito, sem chave. A API
+  oficial de consulta não filtra por fornecedor (o `niFornecedor` é ignorado);
+  usamos a API de busca do portal com conferência no endpoint de detalhe
 - **Junta Comercial** — certidão oficial com CPF completo e fé pública (passo manual)
 - **SQLite local (`--banco`)** — cache persistente de consultas + índice de execuções
   (cruzamento entre editais). Camada portável: vira Postgres no dia do dump RFB.
@@ -89,6 +98,9 @@ uvicorn web.server:app --reload      # ou: python -m web.server
   e dispara a investigação (background). Certidões são casadas por CNPJ ao licitante;
   vencedor fiscalmente irregular vira alerta `vencedor_irregular`
 - `GET /api/investigacoes` — histórico · `GET /api/cruzamento/recorrentes` — recorrentes
+- `GET /api/contratos-publicos/<cnpj>` — contratos do CNPJ no PNCP (cache
+  SQLite de 7 dias; `?atualizar=true` força nova busca). No painel, o card
+  "Contratos públicos por CNPJ (PNCP)"
 - `GET /api/investigacoes/<id>/laudo.pdf` — laudo · organograma via `?data=/api/investigacoes/<id>/artefato`
 
 ## O que NUNCA vai ao git

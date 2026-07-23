@@ -40,6 +40,12 @@ CREATE TABLE IF NOT EXISTS reversa_cache (
     consultado_em TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pncp_cache (
+    cnpj          TEXT PRIMARY KEY,
+    dados_json    TEXT NOT NULL,      -- resultado completo de consultar_contratos()
+    consultado_em TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS execucoes (
     id                TEXT PRIMARY KEY,
     criado_em         TEXT NOT NULL,
@@ -149,6 +155,33 @@ def salvar_reversa(conn, chave: str, empresas: list) -> None:
         "INSERT OR REPLACE INTO reversa_cache (chave, empresas_json, consultado_em) "
         "VALUES (?, ?, ?)",
         (chave, json.dumps(empresas, ensure_ascii=False), _agora()),
+    )
+    conn.commit()
+
+
+# ------------------------------------------------------------- cache PNCP
+def pncp_cacheado(conn, cnpj: str, max_idade_dias: int = None):
+    """Resultado da consulta de contratos PNCP do cache, ou None se ausente/velho."""
+    cnpj = _so_digitos(cnpj)
+    if not cnpj:
+        return None
+    row = conn.execute(
+        "SELECT dados_json, consultado_em FROM pncp_cache WHERE cnpj = ?",
+        (cnpj,),
+    ).fetchone()
+    if not row or _expirado(row["consultado_em"], max_idade_dias):
+        return None
+    return json.loads(row["dados_json"])
+
+
+def salvar_pncp(conn, cnpj: str, dados: dict) -> None:
+    cnpj = _so_digitos(cnpj)
+    if not cnpj or dados is None:
+        return
+    conn.execute(
+        "INSERT OR REPLACE INTO pncp_cache (cnpj, dados_json, consultado_em) "
+        "VALUES (?, ?, ?)",
+        (cnpj, json.dumps(dados, ensure_ascii=False), _agora()),
     )
     conn.commit()
 

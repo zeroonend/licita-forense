@@ -187,6 +187,38 @@ async def empresa_editais(cnpj: str):
         conn.close()
 
 
+@app.get("/api/contratos-publicos/{cnpj}")
+def contratos_publicos(cnpj: str, atualizar: bool = False, verificar: bool = True):
+    """
+    Contratos públicos do CNPJ no PNCP (como fornecedor e como órgão).
+    Resultado fica em cache no SQLite por 7 dias; `atualizar=true` força nova
+    busca. Handler síncrono de propósito: a consulta pagina o PNCP com pausas
+    (dezenas de segundos na 1ª vez) e o FastAPI a despacha no threadpool.
+    """
+    doc = "".join(c for c in cnpj if c.isdigit())
+    if len(doc) != 14:
+        raise HTTPException(400, "Informe um CNPJ válido (14 dígitos).")
+    conn = db.conectar()
+    try:
+        if not atualizar:
+            em_cache = db.pncp_cacheado(conn, doc, max_idade_dias=7)
+            if em_cache:
+                return {**em_cache, "cache": True}
+        resultado = consultar_contratos_pncp(doc, verificar=verificar)
+        db.salvar_pncp(conn, doc, resultado)
+        return {**resultado, "cache": False}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    finally:
+        conn.close()
+
+
+def consultar_contratos_pncp(cnpj: str, verificar: bool = True) -> dict:
+    """Indireção fina sobre a skill — os testes substituem sem tocar a rede."""
+    from skills.consulta_contratos_pncp.skill import consultar_contratos
+    return consultar_contratos(cnpj, verificar=verificar)
+
+
 @app.get("/api/socios/{doc}/editais")
 async def socio_editais(doc: str):
     conn = db.conectar()
