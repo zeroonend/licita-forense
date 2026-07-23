@@ -26,6 +26,11 @@ saída versionada e trilha de execução para valor probatório:
   Busca textual do portal + conferência do `niFornecedor` no registro oficial
   (contratos confirmados ganham `verificado`; divergentes são descartados).
   CLI: `python skills/consulta_contratos_pncp/skill.py <cnpj>`
+- `consulta_contratos_transparencia` — contratos do Executivo **federal** por
+  CNPJ via Portal da Transparência (CGU); alcança contratos anteriores à Lei
+  14.133 (SIASG/Comprasnet). Chave gratuita (`TRANSPARENCIA_API_KEY`); filtro
+  oficial por CNPJ, contratos já nascem `verificado`. Mesmo formato de saída
+  da skill PNCP. CLI: `python skills/consulta_contratos_transparencia/skill.py <cnpj>`
 - `analise_certidoes` — regularidade fiscal (Federal RFB/PGFN, FGTS, Trabalhista/
   CNDT, Estadual, Municipal). Duas fontes: **upload de PDF** (parse LLM) e **API
   Infosimples** (`buscar_certidoes_api`, devolve o PDF oficial). Federal/FGTS/
@@ -44,6 +49,10 @@ saída versionada e trilha de execução para valor probatório:
   a partir de ~2021, obrigatório desde 2023). Gratuito, sem chave. A API
   oficial de consulta não filtra por fornecedor (o `niFornecedor` é ignorado);
   usamos a API de busca do portal com conferência no endpoint de detalhe
+- **Portal da Transparência (CGU)** — contratos do Executivo federal por CNPJ,
+  inclusive anteriores à Lei 14.133. Chave gratuita por e-mail em
+  https://api.portaldatransparencia.gov.br (env `TRANSPARENCIA_API_KEY`);
+  sem chave, a busca unificada segue só com o PNCP
 - **Junta Comercial** — certidão oficial com CPF completo e fé pública (passo manual)
 - **SQLite local (`--banco`)** — cache persistente de consultas + índice de execuções
   (cruzamento entre editais). Camada portável: vira Postgres no dia do dump RFB.
@@ -98,9 +107,10 @@ uvicorn web.server:app --reload      # ou: python -m web.server
   e dispara a investigação (background). Certidões são casadas por CNPJ ao licitante;
   vencedor fiscalmente irregular vira alerta `vencedor_irregular`
 - `GET /api/investigacoes` — histórico · `GET /api/cruzamento/recorrentes` — recorrentes
-- `GET /api/contratos-publicos/<cnpj>` — contratos do CNPJ no PNCP (cache
-  SQLite de 7 dias; `?atualizar=true` força nova busca). No painel, o card
-  "Contratos públicos por CNPJ (PNCP)"
+- `GET /api/contratos-publicos/<cnpj>` — contratos do CNPJ unificando PNCP +
+  Portal da Transparência (cache SQLite de 7 dias; `?atualizar=true` força nova
+  busca; falha em uma fonte não derruba a outra — o erro vai em
+  `fontes.<nome>.erro`). No painel, o card "Contratos públicos por CNPJ"
 - `GET /api/investigacoes/<id>/laudo.pdf` — laudo · organograma via `?data=/api/investigacoes/<id>/artefato`
 
 ## O que NUNCA vai ao git

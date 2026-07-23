@@ -190,10 +190,12 @@ async def empresa_editais(cnpj: str):
 @app.get("/api/contratos-publicos/{cnpj}")
 def contratos_publicos(cnpj: str, atualizar: bool = False, verificar: bool = True):
     """
-    Contratos públicos do CNPJ no PNCP (como fornecedor e como órgão).
-    Resultado fica em cache no SQLite por 7 dias; `atualizar=true` força nova
-    busca. Handler síncrono de propósito: a consulta pagina o PNCP com pausas
-    (dezenas de segundos na 1ª vez) e o FastAPI a despacha no threadpool.
+    Contratos públicos do CNPJ, unificando as fontes: PNCP (todas as esferas,
+    Lei 14.133) e Portal da Transparência (Executivo federal, alcança contratos
+    anteriores à 14.133; requer TRANSPARENCIA_API_KEY). Resultado fica em cache
+    no SQLite por 7 dias; `atualizar=true` força nova busca. Handler síncrono
+    de propósito: a consulta pagina as APIs com pausas (dezenas de segundos na
+    1ª vez) e o FastAPI a despacha no threadpool.
     """
     doc = "".join(c for c in cnpj if c.isdigit())
     if len(doc) != 14:
@@ -202,9 +204,10 @@ def contratos_publicos(cnpj: str, atualizar: bool = False, verificar: bool = Tru
     try:
         if not atualizar:
             em_cache = db.pncp_cacheado(conn, doc, max_idade_dias=7)
-            if em_cache:
+            # entradas antigas (só PNCP, sem "fontes") são refeitas
+            if em_cache and "fontes" in em_cache:
                 return {**em_cache, "cache": True}
-        resultado = consultar_contratos_pncp(doc, verificar=verificar)
+        resultado = consultar_fontes(doc, verificar=verificar)
         db.salvar_pncp(conn, doc, resultado)
         return {**resultado, "cache": False}
     except ValueError as e:
@@ -213,10 +216,44 @@ def contratos_publicos(cnpj: str, atualizar: bool = False, verificar: bool = Tru
         conn.close()
 
 
-def consultar_contratos_pncp(cnpj: str, verificar: bool = True) -> dict:
+def consultar_fontes(doc: str, verificar: bool = True) -> dict:
+    """
+    Consulta cada fonte de contratos e mescla no formato unificado. Falha em
+    uma fonte não derruba a outra — o erro vai para `fontes.<nome>.erro` e o
+    painel o exibe.
+    """
+    from skills.consulta_contratos_pncp.skill import resumir
+    contratos, fontes = [], {}
+
+    try:
+        p = _fonte_pncp(doc, verificar=verificar)
+        contratos.extend(p["contratos"])
+        fontes["pncp"] = {"total": p["total_pncp"], "truncado": p["truncado"],
+                          "descartados": p["descartados"], "erro": None}
+    except Exception as e:  # noqa: BLE001 — superfície para o painel
+        fontes["pncp"] = {"erro": str(e)}
+
+    try:
+        t = _fonte_transparencia(doc)
+        contratos.extend(t["contratos"])
+        fontes["transparencia"] = {"total": t["n_contratos"],
+                                   "truncado": t["truncado"], "erro": None}
+    except Exception as e:  # noqa: BLE001 — inclui a falta de chave
+        fontes["transparencia"] = {"erro": str(e)}
+
+    return {"cnpj": doc, "fontes": fontes, "n_contratos": len(contratos),
+            "contratos": contratos, "resumo": resumir(contratos)}
+
+
+def _fonte_pncp(doc: str, verificar: bool = True) -> dict:
     """Indireção fina sobre a skill — os testes substituem sem tocar a rede."""
     from skills.consulta_contratos_pncp.skill import consultar_contratos
-    return consultar_contratos(cnpj, verificar=verificar)
+    return consultar_contratos(doc, verificar=verificar)
+
+
+def _fonte_transparencia(doc: str) -> dict:
+    from skills.consulta_contratos_transparencia.skill import consultar_contratos_federais
+    return consultar_contratos_federais(doc)
 
 
 @app.get("/api/socios/{doc}/editais")

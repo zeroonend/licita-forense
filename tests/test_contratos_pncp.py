@@ -169,20 +169,70 @@ def test_endpoint_valida_cnpj(cliente):
     assert cliente.get("/api/contratos-publicos/123").status_code == 400
 
 
-def test_endpoint_consulta_e_cacheia(cliente, monkeypatch):
-    chamadas = {"n": 0}
-    def fake_skill(cnpj, verificar=True):
-        chamadas["n"] += 1
-        return {"cnpj": cnpj, "n_contratos": 1, "contratos": [], "resumo": {}}
-    monkeypatch.setattr(server, "consultar_contratos_pncp", fake_skill)
+def _fake_pncp(cnpj, verificar=True):
+    c = sk._normalizar_item(_item(1), cnpj)
+    c.pop("_item_url", None)
+    return {"cnpj": cnpj, "total_pncp": 1, "truncado": False, "descartados": 0,
+            "contratos": [c]}
+
+
+def _fake_transparencia(cnpj):
+    return {"cnpj": cnpj, "n_contratos": 1, "truncado": False, "contratos": [{
+        "fonte": "transparencia", "papel": "fornecedor", "verificado": True,
+        "orgao_cnpj": "00394452000103", "orgao": "COMANDO DO EXERCITO",
+        "uf": None, "ano": "2019", "valor_global": 70.0,
+    }]}
+
+
+def test_endpoint_unifica_fontes_e_cacheia(cliente, monkeypatch):
+    chamadas = {"pncp": 0, "transp": 0}
+    def fp(cnpj, verificar=True):
+        chamadas["pncp"] += 1
+        return _fake_pncp(cnpj, verificar)
+    def ft(cnpj):
+        chamadas["transp"] += 1
+        return _fake_transparencia(cnpj)
+    monkeypatch.setattr(server, "_fonte_pncp", fp)
+    monkeypatch.setattr(server, "_fonte_transparencia", ft)
 
     r1 = cliente.get(f"/api/contratos-publicos/{CNPJ}")
-    assert r1.status_code == 200 and r1.json()["cache"] is False
+    d = r1.json()
+    assert r1.status_code == 200 and d["cache"] is False
+    assert d["n_contratos"] == 2
+    assert {c["fonte"] for c in d["contratos"]} == {"pncp", "transparencia"}
+    assert d["resumo"]["por_fonte"] == {"pncp": 1, "transparencia": 1}
+    assert d["fontes"]["pncp"]["erro"] is None
+    assert d["fontes"]["transparencia"]["total"] == 1
 
-    # 2ª chamada sai do SQLite, sem tocar a skill/rede
+    # 2ª chamada sai do SQLite, sem tocar as skills/rede
     r2 = cliente.get(f"/api/contratos-publicos/{CNPJ}")
-    assert r2.json()["cache"] is True and chamadas["n"] == 1
+    assert r2.json()["cache"] is True and chamadas == {"pncp": 1, "transp": 1}
 
     # atualizar=true fura o cache
     r3 = cliente.get(f"/api/contratos-publicos/{CNPJ}?atualizar=true")
-    assert r3.json()["cache"] is False and chamadas["n"] == 2
+    assert r3.json()["cache"] is False and chamadas == {"pncp": 2, "transp": 2}
+
+
+def test_endpoint_fonte_com_erro_nao_derruba_a_outra(cliente, monkeypatch):
+    monkeypatch.setattr(server, "_fonte_pncp", _fake_pncp)
+    monkeypatch.setattr(server, "_fonte_transparencia",
+                        lambda cnpj: (_ for _ in ()).throw(RuntimeError("sem chave")))
+
+    d = cliente.get(f"/api/contratos-publicos/{CNPJ}").json()
+    assert d["n_contratos"] == 1                      # só o PNCP entrou
+    assert "sem chave" in d["fontes"]["transparencia"]["erro"]
+    assert d["fontes"]["pncp"]["erro"] is None
+
+
+def test_endpoint_refaz_cache_antigo_sem_fontes(cliente, monkeypatch):
+    # entrada gravada pela versão só-PNCP (sem "fontes") deve ser refeita
+    conn = db.conectar()
+    try:
+        db.salvar_pncp(conn, CNPJ, {"cnpj": CNPJ, "n_contratos": 9, "contratos": []})
+    finally:
+        conn.close()
+    monkeypatch.setattr(server, "_fonte_pncp", _fake_pncp)
+    monkeypatch.setattr(server, "_fonte_transparencia", _fake_transparencia)
+
+    d = cliente.get(f"/api/contratos-publicos/{CNPJ}").json()
+    assert d["cache"] is False and "fontes" in d and d["n_contratos"] == 2

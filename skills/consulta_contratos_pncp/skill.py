@@ -67,7 +67,7 @@ def consultar_contratos(cnpj: str, verificar: bool = True, max_paginas: int = 10
         "truncado": total > len(itens),
         "descartados": descartados,
         "contratos": contratos,
-        "resumo": _resumo(contratos),
+        "resumo": resumir(contratos),
     }
 
 
@@ -118,6 +118,7 @@ def _normalizar_item(item: dict, doc: str) -> dict:
     orgao_cnpj = _limpar(item.get("orgao_cnpj"))
     item_url = item.get("item_url") or ""
     return {
+        "fonte": "pncp",
         "numero_controle_pncp": item.get("numero_controle_pncp"),
         "papel": "orgao" if orgao_cnpj == doc else "fornecedor",
         "verificado": False,
@@ -181,8 +182,12 @@ def _detalhe_contrato(item_url: str) -> dict:
         return {}
 
 
-def _resumo(contratos: list) -> dict:
-    """Agregados para o painel: totais, valor, órgãos e anos."""
+def resumir(contratos: list) -> dict:
+    """
+    Agregados para o painel: totais, valor, órgãos, anos e fontes. Opera sobre
+    o formato normalizado de contrato — compartilhado com a skill do Portal da
+    Transparência e com o endpoint unificado, que resumem pela mesma régua.
+    """
     fornecedor = [c for c in contratos if c["papel"] == "fornecedor"]
     orgaos = {}
     for c in fornecedor:
@@ -191,10 +196,13 @@ def _resumo(contratos: list) -> dict:
                                       "n": 0, "valor": 0.0})
         o["n"] += 1
         o["valor"] += c["valor_global"] or 0
-    por_ano = {}
+    por_ano, por_fonte = {}, {}
     for c in fornecedor:
         if c["ano"]:
             por_ano[str(c["ano"])] = por_ano.get(str(c["ano"]), 0) + 1
+    for c in contratos:
+        f = c.get("fonte") or "?"
+        por_fonte[f] = por_fonte.get(f, 0) + 1
     return {
         "como_fornecedor": len(fornecedor),
         "como_orgao": sum(1 for c in contratos if c["papel"] == "orgao"),
@@ -202,6 +210,7 @@ def _resumo(contratos: list) -> dict:
         "valor_total": round(sum(c["valor_global"] or 0 for c in fornecedor), 2),
         "por_orgao": sorted(orgaos.values(), key=lambda o: -o["valor"])[:20],
         "por_ano": por_ano,
+        "por_fonte": por_fonte,
     }
 
 

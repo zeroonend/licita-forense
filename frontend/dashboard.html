@@ -346,26 +346,26 @@
 
     <!-- Contratos públicos (PNCP) -->
     <div class="card">
-      <h2>Contratos públicos por CNPJ (PNCP)</h2>
-      <p class="desc">Vínculos contratuais do CNPJ com entes públicos, direto do Portal Nacional de Contratações Públicas (Lei 14.133/2021) — fonte oficial e gratuita. Contratos com ✓ foram conferidos no registro oficial do PNCP.</p>
+      <h2>Contratos públicos por CNPJ</h2>
+      <p class="desc">Vínculos contratuais do CNPJ com entes públicos, em duas fontes oficiais e gratuitas: PNCP (todas as esferas, Lei 14.133/2021) e Portal da Transparência (Executivo federal, alcança contratos anteriores à 14.133). Contratos com ✓ foram conferidos no registro oficial.</p>
       <div class="filtro">
         <input class="texto" id="pncp-cnpj" inputmode="numeric" placeholder="CNPJ do fornecedor"
                aria-label="CNPJ para buscar contratos no PNCP">
         <button class="primario" id="pncp-buscar">Buscar contratos</button>
-        <button class="ghost" id="pncp-atualizar" title="Ignora o cache local e consulta o PNCP de novo">Atualizar do PNCP</button>
+        <button class="ghost" id="pncp-atualizar" title="Ignora o cache local e consulta as fontes de novo">Atualizar das fontes</button>
         <div class="status" id="pncp-status"></div>
       </div>
       <div class="desc" id="pncp-resumo" style="display:none;margin:0 0 12px"></div>
       <div class="rolagem">
         <table id="tab-pncp" style="display:none">
           <thead><tr>
-            <th>Órgão</th><th>Objeto</th><th>Tipo</th><th>Assinatura</th>
+            <th>Órgão</th><th>Objeto</th><th>Tipo</th><th>Fonte</th><th>Assinatura</th>
             <th class="num">Valor global</th><th></th>
           </tr></thead>
           <tbody></tbody>
         </table>
       </div>
-      <div class="vazio" id="pncp-vazio" style="display:none">Nenhum contrato encontrado no PNCP para este CNPJ.</div>
+      <div class="vazio" id="pncp-vazio" style="display:none">Nenhum contrato encontrado nas fontes consultadas para este CNPJ.</div>
     </div>
   </main>
 
@@ -560,9 +560,11 @@
     const fmtMoeda = v => v == null ? "—" :
       new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
     const fmtDia = s => {
-      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || "");
-      return m ? `${m[3]}/${m[2]}/${m[1]}` : "—";
+      const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || "");
+      if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+      return /^\d{2}\/\d{2}\/\d{4}$/.test(s || "") ? s : "—";  // Transparência já vem dd/mm/aaaa
     };
+    const nomeFonte = f => f === "transparencia" ? "Transparência" : "PNCP";
     function setPncpStatus(html, girando = false) {
       $("#pncp-status").innerHTML = (girando ? '<span class="spinner" aria-hidden="true"></span>' : "") + `<span>${html}</span>`;
     }
@@ -571,7 +573,7 @@
       const cnpj = $("#pncp-cnpj").value.replace(/\D/g, "");
       if (cnpj.length !== 14) { setPncpStatus("Informe um CNPJ com 14 dígitos."); return; }
       $("#pncp-buscar").disabled = true; $("#pncp-atualizar").disabled = true;
-      setPncpStatus(forcar ? "Consultando o PNCP…" : "Buscando… (a primeira consulta pagina o PNCP e pode levar até 1 min)", true);
+      setPncpStatus(forcar ? "Consultando as fontes…" : "Buscando… (a primeira consulta pagina PNCP + Transparência e pode levar até 1 min)", true);
       try {
         const r = await fetch(`/api/contratos-publicos/${cnpj}${forcar ? "?atualizar=true" : ""}`);
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
@@ -590,13 +592,18 @@
       $("#pncp-vazio").style.display = tem ? "none" : "block";
 
       const res = d.resumo || {};
+      const fontes = d.fontes || {};
+      const pf = res.por_fonte || {};
       $("#pncp-resumo").style.display = "";
       $("#pncp-resumo").innerHTML =
         `Como fornecedor: <b>${res.como_fornecedor ?? 0}</b> contrato(s)` +
         ` · Valor global somado: <b>${fmtMoeda(res.valor_total)}</b>` +
         ` · Órgãos distintos: <b>${(res.por_orgao || []).length}</b>` +
+        ` · Fontes: <b>${Object.keys(pf).map(f => `${nomeFonte(f)} ${pf[f]}`).join(" · ") || "—"}</b>` +
         (res.como_orgao ? ` · Como órgão comprador: <b>${res.como_orgao}</b>` : "") +
-        (d.descartados ? ` · descartados na conferência: ${d.descartados}` : "");
+        (fontes.pncp?.descartados ? ` · descartados na conferência: ${fontes.pncp.descartados}` : "") +
+        (fontes.pncp?.erro ? `<br>PNCP indisponível: ${fontes.pncp.erro}` : "") +
+        (fontes.transparencia?.erro ? `<br>Portal da Transparência não consultado: ${fontes.transparencia.erro}` : "");
 
       for (const c of d.contratos) {
         const tr = document.createElement("tr");
@@ -607,11 +614,12 @@
           </td>
           <td><div class="objeto muted"></div></td>
           <td><span class="pill">${c.tipo || "—"}</span>${c.papel === "orgao" ? ' <span class="pill">como órgão</span>' : ""}</td>
+          <td><span class="pill">${nomeFonte(c.fonte)}</span></td>
           <td class="muted">${fmtDia(c.data_assinatura)}</td>
           <td class="num">${fmtMoeda(c.valor_global)}</td>
           <td>
-            ${c.verificado ? '<span class="ok" title="niFornecedor conferido no registro oficial">✓</span> ' : ""}
-            ${c.url ? `<a class="link" target="_blank" href="${c.url}">PNCP</a>` : ""}
+            ${c.verificado ? '<span class="ok" title="CNPJ do fornecedor conferido no registro oficial">✓</span> ' : ""}
+            ${c.url ? `<a class="link" target="_blank" href="${c.url}">abrir</a>` : ""}
           </td>`;
         const obj = tr.querySelector(".objeto");
         obj.textContent = c.objeto || c.titulo || "—";
@@ -620,8 +628,9 @@
       }
 
       let st = `${d.n_contratos} contrato(s)` +
-        (d.cache ? " — resultado do cache local (7 dias); use “Atualizar do PNCP” para forçar" : "");
-      if (d.truncado) st += ` · o PNCP anuncia ${d.total_pncp} no total — resultado parcial`;
+        (d.cache ? " — resultado do cache local (7 dias); use “Atualizar das fontes” para forçar" : "");
+      if (fontes.pncp?.truncado) st += ` · o PNCP anuncia ${fontes.pncp.total} no total — resultado parcial`;
+      if (fontes.transparencia?.truncado) st += " · Transparência parcial (limite de páginas)";
       setPncpStatus(st);
     }
 
