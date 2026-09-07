@@ -123,7 +123,7 @@ def test_conexao_indireta_so_com_6_saltos():
     cx = [a for a in r["alertas"] if a["tipo"] == "conexao_indireta"]
     assert len(cx) == 1                      # só o caminho de 6 saltos pontua
     assert "Y" in cx[0]["descricao"]         # o caminho aparece nomeado no alerta
-    assert r["ruleset_version"] == "scoring_conluio.v8"
+    assert r["ruleset_version"] == "scoring_conluio.v9"
 
 
 def test_socio_administrador_em_comum_pesa_mais():

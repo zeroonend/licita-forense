@@ -379,8 +379,8 @@ def test_expandir_rede_paga_alimenta_cache(monkeypatch):
 # --- expansão dirigida (sociedades-de-médicos com centenas de cotistas) ---------
 
 def test_expansao_dirigida_licitante_com_qsa_gigante(monkeypatch):
-    # Licitante com 120 cotistas: só quem tem controle, ingresso recente ou é PJ
-    # ganha busca reversa; o cotista comum não consome orçamento.
+    # Licitante com 120 cotistas: só quem tem controle (ou é PJ) ganha busca
+    # reversa; cotista — mesmo recém-chegado — não consome orçamento.
     from datetime import date
     consultados = []
     monkeypatch.setattr(om, "buscar_empresas_do_socio",
@@ -395,10 +395,8 @@ def test_expansao_dirigida_licitante_com_qsa_gigante(monkeypatch):
                 "qualificacao": "Sócio", "data_entrada": recente})
     dados = [{"cnpj": "11111111000111", "razao_social": "POOL MEDICO", "qsa": qsa}]
     rede = om.expandir_rede(dados, profundidade=1, orcamento=500)
-    assert "CHEFE" in consultados
-    assert "NOVATO" in consultados
-    assert len(consultados) <= om.MAX_QSA_EXPANSAO + 2
-    assert consultados[0] in ("CHEFE", "NOVATO")      # prioridade antes do cotista comum
+    assert consultados == ["CHEFE"]     # em pooling: só controle; ingresso recente não basta
+    assert "NOVATO" not in consultados
     assert rede["consultas_pagas"] == len(consultados)
 
 
@@ -462,3 +460,17 @@ def test_fronteira_cota_por_pessoa_e_scp_por_ultimo():
     # os 8 clones: só MAX_FRONTEIRA_POR_PESSOA ficam antes do "resto"
     escolhidas_scp = [r for r in ordem[:om.MAX_FRONTEIRA_POR_PESSOA + 1] if r.startswith("5")]
     assert len(escolhidas_scp) == om.MAX_FRONTEIRA_POR_PESSOA
+
+
+def test_selecao_de_socios_tem_teto_mesmo_com_ingresso_recente():
+    # 300 cotistas que entraram mês passado num pooling: NÃO podem virar 300
+    # buscas reversas (custou 200 consultas no PE 047). Controle entra sempre.
+    from datetime import date
+    recente = date.today().replace(day=1).isoformat()
+    qsa = [{"nome_socio": f"C{i}", "cpf_cnpj_socio": f"***{i:03d}**", "qualificacao": "Sócio",
+            "data_entrada": recente} for i in range(300)]
+    qsa += [{"nome_socio": f"ADM{i}", "cpf_cnpj_socio": f"***9{i:02d}**", "qualificacao": "Sócio-Administrador",
+             "data_entrada": "2015-01-01"} for i in range(3)]
+    sel = om._selecionar_socios(qsa)
+    assert len(sel) <= om.MAX_QSA_EXPANSAO + 3
+    assert all(any(s["nome_socio"] == f"ADM{i}" for s in sel) for i in range(3))

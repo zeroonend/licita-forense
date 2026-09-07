@@ -97,7 +97,9 @@ def investigar(caminho_pdf: str = None, aprofundar: bool = False,
                certidoes_pdfs: list = None, api_certidoes: bool = False,
                profundidade: int = 0, orcamento_consultas: int = 120,
                somente_gratis: bool = False, selecionar: list = None,
-               texto: str = None, ignorar_scp: bool = False) -> dict:
+               texto: str = None, ignorar_scp: bool = False,
+               api_econodata: bool = False, econodata_top: int = 6,
+               econodata_tokens: int = 15000) -> dict:
     """
     Pipeline completo de investigação.
     Retorna um artefato `investigation_result.v1` (schema versionado, com
@@ -181,6 +183,9 @@ def investigar(caminho_pdf: str = None, aprofundar: bool = False,
                                               somente_gratis=somente_gratis)
             dados["lance"] = empresa.get("lance")
             dados["resultado"] = empresa.get("resultado")
+            for extra in ("me_epp_declarado", "participante_bll"):
+                if empresa.get(extra) is not None:
+                    dados[extra] = empresa[extra]
             dados_empresas.append(dados)
             print(f"      → {cnpj} — {dados.get('razao_social', 'N/A')}"
                   + (" [cache]" if do_cache else ""))
@@ -192,6 +197,12 @@ def investigar(caminho_pdf: str = None, aprofundar: bool = False,
             print("\n[2.6] Analisando certidões de regularidade fiscal...")
             warnings.extend(_enriquecer_certidoes(dados_empresas, certidoes_pdfs,
                                                   licitantes.get("meta"), usar_api=api_certidoes))
+
+        if api_econodata:
+            print("\n[2.7] Enriquecendo via Econodata (faturamento/porte/dívidas/contatos)...")
+            from skills.enriquecimento_econodata.skill import enriquecer as _eco
+            warnings.extend(_eco(dados_empresas, top_pesado=econodata_top,
+                                 orcamento_tokens=econodata_tokens, conn=conn))
 
         rede = None
         if profundidade and profundidade >= 1:
@@ -278,6 +289,7 @@ def investigar(caminho_pdf: str = None, aprofundar: bool = False,
                     "orcamento_consultas": orcamento_consultas,
                     "somente_gratis": somente_gratis,
                     "api_certidoes": api_certidoes,
+                    "api_econodata": api_econodata,
                     "certidoes_pdf": len(certidoes_pdfs or []),
                     "usar_banco": usar_banco,
                     "replay": replay_store is not None,
@@ -476,11 +488,14 @@ def _prioridade_socio(socio: dict, tamanho_qsa: int) -> int:
     if tamanho_qsa <= 5:
         pts += 2
     d = _parse_data_iso(socio.get("data_entrada"))
-    if d is not None:
+    # Ingresso recente só vale em sociedade pequena (troca de controle às
+    # vésperas do certame). Em pooling médico as levas de entrada são rotina —
+    # contar isso custou 200 reversas em cotistas no PE 047.
+    if d is not None and tamanho_qsa <= MAX_QSA_EXPANSAO:
         from datetime import date
         meses = (date.today().year - d.year) * 12 + (date.today().month - d.month)
         if meses <= INGRESSO_RECENTE_MESES:
-            pts += 4   # troca de controle às vésperas do certame é o sinal mais forte visto
+            pts += 4
     if tamanho_qsa > MAX_QSA_EXPANSAO and pts == 0:
         pts -= 5   # cotista de pooling médico sem controle nem ingresso recente: baixo sinal
     return pts
@@ -566,7 +581,11 @@ def _selecionar_socios(qsa: list) -> list:
     pj = [s for s in qsa if len(_so_dig(s.get("cpf_cnpj_socio"))) == 14]
     pf = [s for s in qsa if len(_so_dig(s.get("cpf_cnpj_socio"))) != 14]
     pf.sort(key=lambda s: _prioridade_socio(s, n), reverse=True)
-    escolhidos = [s for s in pf if _prioridade_socio(s, n) >= 3]
+    # Controle (administrador/ostensivo/diretor) entra sempre; o resto só até o
+    # teto — o teto vale para TODOS os demais, inclusive os bem pontuados.
+    controle = [s for s in pf if any(q in (s.get("qualificacao") or "").upper()
+                                     for q in _QUALIF_CONTROLE)]
+    escolhidos = list(controle)
     for s in pf:
         if len(escolhidos) >= MAX_QSA_EXPANSAO:
             break
