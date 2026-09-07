@@ -44,7 +44,8 @@ saída versionada e trilha de execução para valor probatório:
 
 ```bash
 cp .env.example .env
-# preencha as variáveis (ANTHROPIC_API_KEY e/ou GEMINI_API_KEY, CNPJA_API_KEY)
+# preencha CNPJA_API_KEY. Para o LLM, ou faça `claude login` (Claude Code, usa a
+# assinatura Pro/Max — 1º provedor da cadeia) ou defina ANTHROPIC_API_KEY/GEMINI_API_KEY
 pip install -r requirements.txt
 python orquestrador/main.py <caminho_do_pdf> [--aprofundar] [--frontend] [--pdf] [--banco] [--api-certidoes]
 ```
