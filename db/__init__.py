@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS reversa_cache (
     consultado_em TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS econodata_cache (
+    cnpj          TEXT NOT NULL,
+    buckets       TEXT NOT NULL,       -- buckets pedidos, ordenados e unidos por ","
+    dados_json    TEXT NOT NULL,       -- CompanyView bruto
+    consultado_em TEXT NOT NULL,
+    PRIMARY KEY (cnpj, buckets)
+);
+
 CREATE TABLE IF NOT EXISTS execucoes (
     id                TEXT PRIMARY KEY,
     criado_em         TEXT NOT NULL,
@@ -317,3 +325,21 @@ def _expirado(consultado_em: str, max_idade_dias: int) -> bool:
         return True
     idade = datetime.datetime.now(datetime.timezone.utc) - quando
     return idade.days > max_idade_dias
+
+
+# --- Econodata (enriquecimento pago por tokens) ---------------------------------
+
+def econodata_cacheada(conn, cnpj: str, buckets: list, max_idade_dias: int = 30):
+    """CompanyView bruto do cache, ou None se ausente/velho."""
+    chave = ",".join(sorted(buckets))
+    row = conn.execute("SELECT dados_json, consultado_em FROM econodata_cache WHERE cnpj=? AND buckets=?",
+                       (cnpj, chave)).fetchone()
+    if not row or _expirado(row["consultado_em"], max_idade_dias):
+        return None
+    return json.loads(row["dados_json"])
+
+
+def salvar_econodata(conn, cnpj: str, buckets: list, view: dict) -> None:
+    conn.execute("INSERT OR REPLACE INTO econodata_cache (cnpj, buckets, dados_json, consultado_em) VALUES (?,?,?,?)",
+                 (cnpj, ",".join(sorted(buckets)), json.dumps(view, ensure_ascii=False), _agora()))
+    conn.commit()

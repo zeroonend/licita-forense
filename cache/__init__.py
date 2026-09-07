@@ -29,6 +29,7 @@ def _st():
         _local.registros = []    # trilha compacta {tipo, rotulo, fonte}
     return _local
 
+_ESPERA_429_BASE_S = 8   # 8, 16, 32 s… antes de desistir de um 429
 _MAX_TENTATIVAS_HTTP = 3   # 1 + 2 retries em erros transitórios (429/503)
 _ESPERA_MAX_S = 30         # teto de espera por tentativa (Retry-After abusivo)
 
@@ -52,11 +53,37 @@ def _requisicao_com_retry(fazer):
     for i in range(_MAX_TENTATIVAS_HTTP):
         r = fazer()
         if getattr(r, "status_code", None) in (429, 503) and i < _MAX_TENTATIVAS_HTTP - 1:
-            time.sleep(_retry_after(r) or 2 ** i)
+            # 429 sem Retry-After: a CNPJá limita por janela de ~1 min; 2^i s era
+            # curto demais e a sequência inteira caía. Recuo mais longo e crescente.
+            espera = _retry_after(r) or (_ESPERA_429_BASE_S * (2 ** i)
+                                         if r.status_code == 429 else 2 ** i)
+            time.sleep(min(espera, _ESPERA_MAX_S))
             continue
         break
     r.raise_for_status()
     return r
+
+
+def http_post_json(url: str, corpo: dict = None, headers: dict = None,
+                   headers_extra: dict = None, timeout: int = 60):
+    """
+    POST com corpo JSON e headers (Authorization etc.) fora da chave/trilha.
+    Retorna (json, status_code, headers_resposta). `headers_extra` entram na
+    chave de cache (ex.: X-Estimate-Only muda a resposta).
+    """
+    def _chamar():
+        h = {**(headers or {}), **(headers_extra or {})}
+        r = _requisicao_com_retry(lambda: httpx.post(url, headers=h, json=corpo or {}, timeout=timeout))
+        try:
+            payload = r.json()
+        except Exception:
+            payload = None
+        return {"status": r.status_code, "json": payload,
+                "headers": {k.lower(): v for k, v in r.headers.items() if k.lower().startswith("x-")}}
+
+    res = executar("http_post_json", {"url": url, "corpo": corpo or {}, "extra": headers_extra or {}},
+                   _chamar, rotulo=f"POST {url}")
+    return res["json"], res["status"], res.get("headers", {})
 
 
 class ReplayMiss(RuntimeError):

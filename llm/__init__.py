@@ -1,7 +1,10 @@
 """
 Camada de LLM com fallback em cadeia.
 
-Primário: Anthropic (Claude). Fallback: Google Gemini (tier grátis).
+Ordem: Claude Code CLI (`claude -p`, usa o login da assinatura Claude — sem
+API key nem crédito pré-pago) → Anthropic API → Google Gemini (tier grátis).
+O CLI só entra se estiver instalado e logado na máquina (ou se LICITA_LLM_CLI
+não estiver definido como "0"); desligue com LICITA_LLM_CLI=0.
 Sempre temperature=0 para reduzir variação entre execuções (valor probatório).
 Registra qual provedor/modelo gerou cada resposta para rastreabilidade forense.
 
@@ -9,7 +12,7 @@ Uso:
     from llm import gerar_texto
     res = gerar_texto(prompt, max_tokens=2000)
     res.text      # texto gerado
-    res.provider  # "anthropic" | "gemini"
+    res.provider  # "claude_cli" | "anthropic" | "gemini"
     res.model     # id do modelo efetivamente usado
 """
 import os
@@ -20,6 +23,14 @@ load_dotenv()
 import cache
 
 ANTHROPIC_MODEL = "claude-sonnet-4-6"
+# Modelo pedido ao Claude Code CLI (`claude -p --model`). Alias "sonnet" resolve
+# para o Sonnet corrente da assinatura; o id efetivo devolvido pelo CLI é o que
+# vai para a telemetria (reprodutibilidade registra o modelo real).
+CLAUDE_CLI_MODEL = os.getenv("LICITA_CLI_MODEL", "sonnet")
+CLAUDE_CLI_BIN = os.getenv("LICITA_CLI_BIN", "claude")
+CLAUDE_CLI_TIMEOUT = int(os.getenv("LICITA_CLI_TIMEOUT", "300"))
+CLAUDE_CLI_SYSTEM = ("Você é um componente de extração e redação do sistema Licita Forense. "
+                     "Responda exatamente no formato pedido no prompt, sem comentários extras.")
 # Modelo pinado (não alias "latest") para reprodutibilidade. O tier grátis do
 # Gemini varia a quota por modelo; 3.1-flash-lite tem quota gratuita estável.
 GEMINI_MODEL = "gemini-3.1-flash-lite"
@@ -59,7 +70,7 @@ def telemetria() -> list:
 def gerar_texto(prompt: str, max_tokens: int = 2000, temperature: float = 0,
                 purpose: str = None) -> LLMResult:
     """
-    Gera texto tentando os provedores em ordem (Anthropic → Gemini).
+    Gera texto tentando os provedores em ordem (Claude CLI → Anthropic → Gemini).
     Cai para o próximo provedor em qualquer falha do anterior (sem chave,
     sem crédito, erro de rede). Levanta RuntimeError se nenhum funcionar.
 
@@ -84,8 +95,13 @@ def gerar_texto(prompt: str, max_tokens: int = 2000, temperature: float = 0,
 
 
 def _chamar_provedores(prompt: str, max_tokens: int, temperature: float) -> LLMResult:
-    """Tenta os provedores em ordem (Anthropic → Gemini); levanta se todos falharem."""
+    """Tenta os provedores em ordem (Claude CLI → Anthropic → Gemini); levanta se todos falharem."""
     erros = []
+    if os.getenv("LICITA_LLM_CLI", "1") != "0" and _cli_disponivel():
+        try:
+            return _claude_cli(prompt, max_tokens, temperature)
+        except Exception as e:
+            erros.append(f"claude_cli: {type(e).__name__}: {str(e)[:140]}")
     if os.getenv("ANTHROPIC_API_KEY"):
         try:
             return _anthropic(prompt, max_tokens, temperature)
@@ -99,8 +115,8 @@ def _chamar_provedores(prompt: str, max_tokens: int, temperature: float) -> LLMR
     if erros:
         raise RuntimeError("Todos os provedores LLM falharam. " + " | ".join(erros))
     raise RuntimeError(
-        "Nenhum provedor LLM configurado. Defina ANTHROPIC_API_KEY e/ou "
-        "GEMINI_API_KEY no .env."
+        "Nenhum provedor LLM configurado. Instale e logue o Claude Code "
+        "(`claude login`) ou defina ANTHROPIC_API_KEY e/ou GEMINI_API_KEY no .env."
     )
 
 
@@ -112,6 +128,57 @@ def _registrar(res: LLMResult, purpose: str, max_tokens: int) -> LLMResult:
         "max_tokens": max_tokens,
     })
     return res
+
+
+def _cli_disponivel() -> bool:
+    import shutil
+    return shutil.which(CLAUDE_CLI_BIN) is not None
+
+
+def _claude_cli(prompt: str, max_tokens: int, temperature: float) -> LLMResult:
+    """
+    Chama o Claude Code em modo headless (`claude -p`), que autentica com o
+    login da assinatura (Pro/Max) — uso previsto pela Anthropic para projetos
+    próprios. Sem sessão persistente, sem ferramentas: só o prompt → texto.
+    `max_tokens`/`temperature` não são configuráveis no CLI; o prompt já pede
+    saída compacta e a temperatura do CLI é a padrão do produto — por isso a
+    telemetria registra provider="claude_cli" para distinguir da API.
+    """
+    import json
+    import subprocess
+    # Sem ferramentas, sem MCPs e com system prompt mínimo: o prompt padrão do
+    # Claude Code (+ plugins/MCPs da máquina) custa ~120k tokens por chamada e
+    # não serve para nada aqui — só consome o limite da assinatura.
+    cmd = [CLAUDE_CLI_BIN, "-p", "--output-format", "json", "--model", CLAUDE_CLI_MODEL,
+           "--tools", "", "--no-session-persistence",
+           "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+           "--system-prompt", CLAUDE_CLI_SYSTEM]
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # força login da assinatura
+    try:
+        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                              timeout=CLAUDE_CLI_TIMEOUT, env=env)
+    except FileNotFoundError:
+        raise RuntimeError("binário `claude` não encontrado no PATH")
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude -p saiu com {proc.returncode}: {(proc.stderr or proc.stdout)[:200].strip()}")
+    try:
+        d = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"claude -p devolveu JSON inválido: {proc.stdout[:120]!r}")
+    if d.get("is_error"):
+        raise RuntimeError(f"claude -p retornou erro: {str(d.get('result'))[:200]}")
+    texto = d.get("result") or ""
+    if not texto.strip():
+        raise RuntimeError("claude -p retornou resposta vazia.")
+    # id do modelo efetivo (o CLI expõe em modelUsage); cai no alias se ausente.
+    modelo = CLAUDE_CLI_MODEL
+    try:
+        usados = list((d.get("modelUsage") or {}).keys())
+        if usados:
+            modelo = usados[0]
+    except Exception:  # noqa: BLE001
+        pass
+    return LLMResult(texto, "claude_cli", modelo)
 
 
 def _anthropic(prompt: str, max_tokens: int, temperature: float) -> LLMResult:

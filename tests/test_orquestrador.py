@@ -165,6 +165,7 @@ def test_expandir_rede_socio_pj_vira_ficha_sem_reversa(monkeypatch):
 
 
 def test_expandir_rede_falha_reversa_nao_conta_orcamento(monkeypatch):
+    monkeypatch.setattr(om, "PAUSA_FALHA_REVERSA", 0)
     monkeypatch.setattr(om, "buscar_empresas_do_socio",
                         lambda nome, cpf_parcial=None: None)   # tudo falha (rate limit)
     monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
@@ -373,3 +374,103 @@ def test_expandir_rede_paga_alimenta_cache(monkeypatch):
     rede = om.expandir_rede(dados, profundidade=1, orcamento=50, conn=object())
     assert rede["consultas_pagas"] == 1
     assert salvos["***1**|P1"][0]["cnpj"] == "44444444"   # reversa paga foi cacheada
+
+
+# --- expansão dirigida (sociedades-de-médicos com centenas de cotistas) ---------
+
+def test_expansao_dirigida_licitante_com_qsa_gigante(monkeypatch):
+    # Licitante com 120 cotistas: só quem tem controle (ou é PJ) ganha busca
+    # reversa; cotista — mesmo recém-chegado — não consome orçamento.
+    from datetime import date
+    consultados = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: consultados.append(nome) or [])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    recente = date.today().replace(day=1).isoformat()
+    qsa = [{"nome_socio": f"COTISTA {i}", "cpf_cnpj_socio": f"***{i:03d}**",
+            "qualificacao": "Sócio", "data_entrada": "2015-01-01"} for i in range(120)]
+    qsa.append({"nome_socio": "CHEFE", "cpf_cnpj_socio": "***900**",
+                "qualificacao": "Sócio-Administrador", "data_entrada": "2015-01-01"})
+    qsa.append({"nome_socio": "NOVATO", "cpf_cnpj_socio": "***901**",
+                "qualificacao": "Sócio", "data_entrada": recente})
+    dados = [{"cnpj": "11111111000111", "razao_social": "POOL MEDICO", "qsa": qsa}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=500)
+    assert consultados == ["CHEFE"]     # em pooling: só controle; ingresso recente não basta
+    assert "NOVATO" not in consultados
+    assert rede["consultas_pagas"] == len(consultados)
+
+
+def test_teto_de_pessoas_nao_aborta_reversa(monkeypatch):
+    # Bater no MAX_PESSOAS_REDE marca truncado, mas a reversa dos já incluídos roda.
+    consultados = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: consultados.append(nome) or [])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    monkeypatch.setattr(om, "MAX_PESSOAS_REDE", 3)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": f"P{i}", "cpf_cnpj_socio": f"***{i}**", "qualificacao": "Sócio-Administrador"}
+        for i in range(6)]}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=50)
+    assert rede["truncado"] is True
+    assert len(consultados) == 3
+
+
+def test_prioridade_socio():
+    assert om._prioridade_socio({"qualificacao": "Sócio-Administrador"}, 2) == 5
+    assert om._prioridade_socio({"qualificacao": "Sócio"}, 200) == -5
+    assert om._prioridade_socio({"qualificacao": "Sócio Ostensivo"}, 200) == 3
+
+
+def test_fronteira_prioriza_empresa_que_liga_dois_licitantes(monkeypatch):
+    # Nível 1 descobre 3 externas; só MAX_FRONTEIRA_NIVEL=1 ganha ficha — deve
+    # ser a que conecta ALFA e BETA, não a que só um cotista trouxe.
+    fichas = []
+    monkeypatch.setattr(om, "MAX_FRONTEIRA_NIVEL", 1)
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    reversa = {"A1": [{"cnpj": "77777777", "razao_social": "PONTE"}, {"cnpj": "55555555", "razao_social": "SO A"}],
+               "B1": [{"cnpj": "77777777", "razao_social": "PONTE"}, {"cnpj": "66666666", "razao_social": "SO B"}]}
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: reversa.get(nome, []))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        (fichas.append(cnpj) or {"razao_social": razao, "fonte": "brasilapi", "qsa": []}, False))
+    dados = [
+        {"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [{"nome_socio": "A1", "cpf_cnpj_socio": "***1**", "qualificacao": "Sócio"}]},
+        {"cnpj": "22222222000122", "razao_social": "BETA", "qsa": [{"nome_socio": "B1", "cpf_cnpj_socio": "***2**", "qualificacao": "Sócio"}]},
+    ]
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50)
+    assert fichas == ["77777777000177"] or fichas[0].startswith("77777777")
+    assert "55555555" in rede["empresas"] and rede["empresas"]["55555555"]["qsa"] is None
+
+
+def test_fronteira_cota_por_pessoa_e_scp_por_ultimo():
+    # Uma administradora com 8 SCPs não pode ocupar a fronteira inteira; a
+    # externa trazida por outra pessoa entra antes do 6º clone.
+    pessoas = {"adm": {"nome": "ADM", "nivel": 1, "prioridade": 3,
+                       "empresas": {"11111111": "Sócio-Administrador",
+                                    **{f"5000000{i}": "Administrador" for i in range(8)}}},
+               "cot": {"nome": "COT", "nivel": 1, "prioridade": 0,
+                       "empresas": {"22222222": "Sócio", "60000000": "Sócio"}}}
+    empresas = {f"5000000{i}": {"razao_social": f"X SERVICOS SCP {i}"} for i in range(8)}
+    empresas["60000000"] = {"razao_social": "CLINICA NORMAL LTDA"}
+    raizes = {"11111111": {}, "22222222": {}}
+    ordem = om._selecionar_fronteira(list(empresas), pessoas, raizes, empresas)
+    assert ordem[0] == "60000000"                      # SCP penalizada, normal vai primeiro
+    assert ordem.index("60000000") < om.MAX_FRONTEIRA_POR_PESSOA + 1
+    # os 8 clones: só MAX_FRONTEIRA_POR_PESSOA ficam antes do "resto"
+    escolhidas_scp = [r for r in ordem[:om.MAX_FRONTEIRA_POR_PESSOA + 1] if r.startswith("5")]
+    assert len(escolhidas_scp) == om.MAX_FRONTEIRA_POR_PESSOA
+
+
+def test_selecao_de_socios_tem_teto_mesmo_com_ingresso_recente():
+    # 300 cotistas que entraram mês passado num pooling: NÃO podem virar 300
+    # buscas reversas (custou 200 consultas no PE 047). Controle entra sempre.
+    from datetime import date
+    recente = date.today().replace(day=1).isoformat()
+    qsa = [{"nome_socio": f"C{i}", "cpf_cnpj_socio": f"***{i:03d}**", "qualificacao": "Sócio",
+            "data_entrada": recente} for i in range(300)]
+    qsa += [{"nome_socio": f"ADM{i}", "cpf_cnpj_socio": f"***9{i:02d}**", "qualificacao": "Sócio-Administrador",
+             "data_entrada": "2015-01-01"} for i in range(3)]
+    sel = om._selecionar_socios(qsa)
+    assert len(sel) <= om.MAX_QSA_EXPANSAO + 3
+    assert all(any(s["nome_socio"] == f"ADM{i}" for s in sel) for i in range(3))

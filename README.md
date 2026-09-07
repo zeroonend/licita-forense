@@ -35,6 +35,12 @@ saída versionada e trilha de execução para valor probatório:
 
 - **CNPJá (primário)** — QSA em tempo real, busca reversa de sócios
 - **BrasilAPI (fallback)** — gratuito, dados mensais
+- **Econodata v4 (opcional, `api_econodata=True`)** — faturamento e headcount
+  ESTIMADOS, porte estimado, dívidas com a União, telefones/e-mails completos.
+  Alimenta as regras 13-15 do scoring (capacidade vs lance, porte estimado vs
+  ME/EPP declarado, dívida ativa) e reforça as regras 8-9. Custo em tokens,
+  sempre orçado antes (`X-Estimate-Only`); estimativas viram indício para
+  diligência, não prova.
 - **Junta Comercial** — certidão oficial com CPF completo e fé pública (passo manual)
 - **SQLite local (`--banco`)** — cache persistente de consultas + índice de execuções
   (cruzamento entre editais). Camada portável: vira Postgres no dia do dump RFB.
@@ -44,7 +50,8 @@ saída versionada e trilha de execução para valor probatório:
 
 ```bash
 cp .env.example .env
-# preencha as variáveis (ANTHROPIC_API_KEY e/ou GEMINI_API_KEY, CNPJA_API_KEY)
+# preencha CNPJA_API_KEY. Para o LLM, ou faça `claude login` (Claude Code, usa a
+# assinatura Pro/Max — 1º provedor da cadeia) ou defina ANTHROPIC_API_KEY/GEMINI_API_KEY
 pip install -r requirements.txt
 python orquestrador/main.py <caminho_do_pdf> [--aprofundar] [--frontend] [--pdf] [--banco] [--api-certidoes]
 ```
