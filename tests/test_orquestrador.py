@@ -165,6 +165,7 @@ def test_expandir_rede_socio_pj_vira_ficha_sem_reversa(monkeypatch):
 
 
 def test_expandir_rede_falha_reversa_nao_conta_orcamento(monkeypatch):
+    monkeypatch.setattr(om, "PAUSA_FALHA_REVERSA", 0)
     monkeypatch.setattr(om, "buscar_empresas_do_socio",
                         lambda nome, cpf_parcial=None: None)   # tudo falha (rate limit)
     monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
@@ -373,3 +374,50 @@ def test_expandir_rede_paga_alimenta_cache(monkeypatch):
     rede = om.expandir_rede(dados, profundidade=1, orcamento=50, conn=object())
     assert rede["consultas_pagas"] == 1
     assert salvos["***1**|P1"][0]["cnpj"] == "44444444"   # reversa paga foi cacheada
+
+
+# --- expansão dirigida (sociedades-de-médicos com centenas de cotistas) ---------
+
+def test_expansao_dirigida_licitante_com_qsa_gigante(monkeypatch):
+    # Licitante com 120 cotistas: só quem tem controle, ingresso recente ou é PJ
+    # ganha busca reversa; o cotista comum não consome orçamento.
+    from datetime import date
+    consultados = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: consultados.append(nome) or [])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    recente = date.today().replace(day=1).isoformat()
+    qsa = [{"nome_socio": f"COTISTA {i}", "cpf_cnpj_socio": f"***{i:03d}**",
+            "qualificacao": "Sócio", "data_entrada": "2015-01-01"} for i in range(120)]
+    qsa.append({"nome_socio": "CHEFE", "cpf_cnpj_socio": "***900**",
+                "qualificacao": "Sócio-Administrador", "data_entrada": "2015-01-01"})
+    qsa.append({"nome_socio": "NOVATO", "cpf_cnpj_socio": "***901**",
+                "qualificacao": "Sócio", "data_entrada": recente})
+    dados = [{"cnpj": "11111111000111", "razao_social": "POOL MEDICO", "qsa": qsa}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=500)
+    assert "CHEFE" in consultados
+    assert "NOVATO" in consultados
+    assert len(consultados) <= om.MAX_QSA_EXPANSAO + 2
+    assert consultados[0] in ("CHEFE", "NOVATO")      # prioridade antes do cotista comum
+    assert rede["consultas_pagas"] == len(consultados)
+
+
+def test_teto_de_pessoas_nao_aborta_reversa(monkeypatch):
+    # Bater no MAX_PESSOAS_REDE marca truncado, mas a reversa dos já incluídos roda.
+    consultados = []
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: consultados.append(nome) or [])
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    monkeypatch.setattr(om, "MAX_PESSOAS_REDE", 3)
+    dados = [{"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [
+        {"nome_socio": f"P{i}", "cpf_cnpj_socio": f"***{i}**", "qualificacao": "Sócio-Administrador"}
+        for i in range(6)]}]
+    rede = om.expandir_rede(dados, profundidade=1, orcamento=50)
+    assert rede["truncado"] is True
+    assert len(consultados) == 3
+
+
+def test_prioridade_socio():
+    assert om._prioridade_socio({"qualificacao": "Sócio-Administrador"}, 2) == 5
+    assert om._prioridade_socio({"qualificacao": "Sócio"}, 200) == -5
+    assert om._prioridade_socio({"qualificacao": "Sócio Ostensivo"}, 200) == 3

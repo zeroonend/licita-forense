@@ -442,6 +442,78 @@ MAX_PESSOAS_REDE = 800
 MAX_QSA_EXPANSAO = 30
 # Pausa entre buscas reversas — a CNPJá limita disparos em sequência.
 PAUSA_REVERSA = 0.4
+# Após falha (429 já com backoff no cache.http_get): espera longa e repete a
+# mesma pessoa; N falhas seguidas = rate limit de verdade, para a expansão
+# (o que já foi buscado fica no cache do banco e a próxima execução retoma).
+PAUSA_FALHA_REVERSA = 30
+MAX_FALHAS_REVERSA = 3
+# Expansão dirigida: ingresso societário até este nº de meses atrás conta como
+# "recente" (troca de controle às vésperas do certame é sinal forte).
+INGRESSO_RECENTE_MESES = 24
+_QUALIF_CONTROLE = ("ADMINISTRADOR", "OSTENSIVO", "PRESIDENTE", "DIRETOR", "TITULAR")
+
+
+def _prioridade_socio(socio: dict, tamanho_qsa: int) -> int:
+    """
+    Pontua um sócio PF para a expansão dirigida da rede: quem tem controle real
+    (administrador/ostensivo/diretor), quem entrou há pouco tempo e quem está
+    numa sociedade pequena rende mais busca reversa do que o cotista nº 214 de
+    uma sociedade-de-médicos (que costuma ser plantonista pejotizado).
+    """
+    pts = 0
+    qual = (socio.get("qualificacao") or "").upper()
+    if any(q in qual for q in _QUALIF_CONTROLE):
+        pts += 3
+    if tamanho_qsa <= 5:
+        pts += 2
+    d = _parse_data_iso(socio.get("data_entrada"))
+    if d is not None:
+        from datetime import date
+        meses = (date.today().year - d.year) * 12 + (date.today().month - d.month)
+        if meses <= INGRESSO_RECENTE_MESES:
+            pts += 2
+    if tamanho_qsa > MAX_QSA_EXPANSAO and pts == 0:
+        pts -= 5   # cotista de pooling médico sem controle nem ingresso recente: baixo sinal
+    return pts
+
+
+def _parse_data_iso(valor):
+    from datetime import date
+    if not valor:
+        return None
+    v = str(valor)[:10]
+    try:
+        if "-" in v:
+            a, m, d = v.split("-")
+        elif "/" in v:
+            d, m, a = v.split("/")
+        else:
+            return None
+        return date(int(a), int(m), int(d))
+    except (ValueError, TypeError):
+        return None
+
+
+def _selecionar_socios(qsa: list) -> list:
+    """
+    Expansão dirigida: numa sociedade com QSA maior que MAX_QSA_EXPANSAO devolve
+    só os sócios PJ, os com controle e os melhores pontuados até o teto; nas
+    demais devolve todos. A empresa inteira continua no grafo pelo QSA original —
+    o corte é só sobre quem ganha busca reversa.
+    """
+    if len(qsa) <= MAX_QSA_EXPANSAO:
+        return list(qsa)
+    n = len(qsa)
+    pj = [s for s in qsa if len(_so_dig(s.get("cpf_cnpj_socio"))) == 14]
+    pf = [s for s in qsa if len(_so_dig(s.get("cpf_cnpj_socio"))) != 14]
+    pf.sort(key=lambda s: _prioridade_socio(s, n), reverse=True)
+    escolhidos = [s for s in pf if _prioridade_socio(s, n) >= 3]
+    for s in pf:
+        if len(escolhidos) >= MAX_QSA_EXPANSAO:
+            break
+        if s not in escolhidos and _prioridade_socio(s, n) >= 0:
+            escolhidos.append(s)
+    return pj + escolhidos
 
 
 def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
@@ -494,7 +566,13 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                 print(f"      [QSA de {empresas[raiz]['razao_social'] or raiz} tem "
                       f"{len(qsa)} sócios — expansão pulada (baixo sinal)]")
                 continue
-            for s in qsa:
+            tamanho_qsa = len(qsa)
+            selecionados = _selecionar_socios(qsa)
+            if len(selecionados) < tamanho_qsa:
+                print(f"      [QSA de {empresas[raiz]['razao_social'] or raiz} tem "
+                      f"{tamanho_qsa} sócios — expansão dirigida: {len(selecionados)} "
+                      f"com controle/ingresso recente/PJ]")
+            for s in selecionados:
                 nome = s.get("nome_socio", "")
                 if not nome:
                     continue
@@ -503,11 +581,12 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                 p = pessoas.get(chave)
                 if p is None:
                     if len(pessoas) >= MAX_PESSOAS_REDE:
-                        truncado = True
-                        break
+                        truncado = True      # para de incluir, mas a rodada segue
+                        continue
                     p = pessoas[chave] = {"nome": nome,
                                           "cpf": s.get("cpf_cnpj_socio", ""),
-                                          "nivel": nivel, "empresas": {}}
+                                          "nivel": nivel, "empresas": {},
+                                          "prioridade": _prioridade_socio(s, tamanho_qsa)}
                     if len(doc) != 14:          # PJ não entra na fila de reversa
                         pessoas_novas.append(chave)
                 p["empresas"].setdefault(raiz, s.get("qualificacao", ""))
@@ -522,16 +601,19 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                                              "nivel": nivel, "fonte": None, "qsa": None}
                         empresas_novas.append(raiz_pj)
 
-        if truncado or (not pessoas_novas and not empresas_novas):
+        if not pessoas_novas and not empresas_novas:
             break
 
         # 2) Busca reversa — hubs primeiro: quem já aparece em mais empresas tem
         #    mais chance de revelar conexão entre licitantes. Cache do banco vem
         #    antes (não custa nem conta); no modo gratuito, SÓ o cache é usado —
         #    reaproveita reversas pagas em execuções anteriores.
-        pessoas_novas.sort(key=lambda c: len(pessoas[c]["empresas"]), reverse=True)
+        pessoas_novas.sort(key=lambda c: (len(pessoas[c]["empresas"]),
+                                          pessoas[c].get("prioridade", 0)), reverse=True)
         for chave in pessoas_novas:
             p = pessoas[chave]
+            if p.get("prioridade", 0) < 0 and len(p["empresas"]) < 2:
+                continue   # cotista de pooling sem controle e sem outro elo: não gasta reversa
             externas = (db.reversa_cacheada(conn, chave, CACHE_MAX_IDADE_DIAS)
                         if conn is not None else None)
             if externas is not None:
@@ -543,10 +625,18 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
                     truncado = True
                     break
                 externas = buscar_empresas_do_socio(nome=p["nome"], cpf_parcial=p["cpf"])
-                if externas is None:            # falha (rate limit/rede): não conta
+                if externas is None:            # falha (rate limit/rede): recua e repete UMA vez
+                    time.sleep(PAUSA_FALHA_REVERSA)
+                    externas = buscar_empresas_do_socio(nome=p["nome"], cpf_parcial=p["cpf"])
+                if externas is None:            # falha persistente: não conta no orçamento
                     falhas_reversa += 1
-                    time.sleep(PAUSA_REVERSA * 4)
+                    if falhas_reversa >= MAX_FALHAS_REVERSA:
+                        print(f"      [{falhas_reversa} falhas seguidas de busca reversa — "
+                              f"rate limit da CNPJá; interrompendo a expansão para não perder a fila]")
+                        truncado = True
+                        break
                     continue
+                falhas_reversa = 0
                 consultas_pagas += 1
                 if conn is not None:
                     db.salvar_reversa(conn, chave, externas)
