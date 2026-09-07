@@ -35,6 +35,12 @@ saída versionada e trilha de execução para valor probatório:
 
 - **CNPJá (primário)** — QSA em tempo real, busca reversa de sócios
 - **BrasilAPI (fallback)** — gratuito, dados mensais
+- **Econodata v4 (opcional, `api_econodata=True`)** — faturamento e headcount
+  ESTIMADOS, porte estimado, dívidas com a União, telefones/e-mails completos.
+  Alimenta as regras 13-15 do scoring (capacidade vs lance, porte estimado vs
+  ME/EPP declarado, dívida ativa) e reforça as regras 8-9. Custo em tokens,
+  sempre orçado antes (`X-Estimate-Only`); estimativas viram indício para
+  diligência, não prova.
 - **Junta Comercial** — certidão oficial com CPF completo e fé pública (passo manual)
 - **SQLite local (`--banco`)** — cache persistente de consultas + índice de execuções
   (cruzamento entre editais). Camada portável: vira Postgres no dia do dump RFB.

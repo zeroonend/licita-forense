@@ -7,9 +7,11 @@ import re
 import unicodedata
 from datetime import datetime
 
-RULESET_VERSION = "scoring_conluio.v8"  # ponte externa: chave CPF+nome, ignora QSA gigante, teto de alertas
+RULESET_VERSION = "scoring_conluio.v9"  # + Econodata: capacidade vs lance, porte estimado vs ME/EPP, dívida União
 # Externa com mais sócios que isto não vira "ponte"; e no máximo N alertas de ponte.
 MAX_QSA_PONTE = 30
+# Regra 13: lance anual >= N x faturamento estimado dispara "capacidade incompatível".
+CAPACIDADE_FATOR = 3.0
 MAX_ALERTAS_PONTE = 25
 JANELA_ABERTURA_DIAS = 90    # aberturas dentro desta janela são consideradas próximas
 LIMIAR_COBERTURA = 0.005     # lances com diferença relativa <= 0.5% → lance de cobertura
@@ -68,6 +70,10 @@ PESOS = {
     "ponte_externa_aprofundada": 20,
     "mesmo_endereco": 20,
     "mesmo_telefone": 20,
+    # Econodata (estimativas — pesos menores que vínculo societário)
+    "capacidade_incompativel": 15,
+    "porte_estimado_vs_declarado": 10,
+    "divida_uniao": 10,
     "mesmo_email_dominio": 15,
     "cnpj_sequencial": 15,
     "abertura_proxima": 10,
@@ -337,9 +343,10 @@ def calcular_score(grafo: dict) -> dict:
     # Regra 8: Mesmo telefone entre licitantes.
     telefones = {}
     for emp in empresas:
-        tel = _so_digitos(emp.get("telefone", ""))
-        if len(tel) >= 8:
-            telefones.setdefault(tel, set()).add(emp.get("cnpj", ""))
+        for t in [emp.get("telefone", "")] + list(emp.get("telefones_extra") or []):
+            tel = _so_digitos(t)
+            if len(tel) >= 8:
+                telefones.setdefault(tel, set()).add(emp.get("cnpj", ""))
     for tel, cnpjs in telefones.items():
         if len(cnpjs) > 1:
             alertas.append({
@@ -353,9 +360,10 @@ def calcular_score(grafo: dict) -> dict:
     # Regra 9: Mesmo domínio de e-mail (ignorando provedores genéricos).
     dominios = {}
     for emp in empresas:
-        d = _dominio_email(emp.get("email", ""))
-        if d and d not in PROVEDORES_GENERICOS:
-            dominios.setdefault(d, set()).add(emp.get("cnpj", ""))
+        for m in [emp.get("email", "")] + list(emp.get("emails_extra") or []):
+            d = _dominio_email(m)
+            if d and d not in PROVEDORES_GENERICOS:
+                dominios.setdefault(d, set()).add(emp.get("cnpj", ""))
     for d, cnpjs in dominios.items():
         if len(cnpjs) > 1:
             alertas.append({
@@ -408,6 +416,50 @@ def calcular_score(grafo: dict) -> dict:
                 "empresas": [emp.get("cnpj", "")],
             })
             score += PESOS["vencedor_irregular"]
+
+    # Regras 13-15 (Econodata, quando enriquecido): estimativas de mercado —
+    # indício para diligência, não prova; por isso pesos menores.
+    for emp in empresas:
+        eco = emp.get("econodata") or {}
+        if not eco:
+            continue
+        nome = emp.get("razao_social", emp.get("cnpj", ""))
+        lance = _parse_valor(emp.get("lance"))
+        fat = eco.get("faturamento_estimado")
+        # Regra 13: lance anual muito acima da capacidade estimada (faturamento).
+        if lance and fat and lance >= CAPACIDADE_FATOR * fat:
+            alertas.append({
+                "tipo": "capacidade_incompativel",
+                "peso": PESOS["capacidade_incompativel"],
+                "descricao": (f"{nome}: lance R$ {lance:,.2f} é {lance / fat:.1f}x o faturamento "
+                              f"estimado (R$ {fat:,.0f}, {eco.get('faturamento_origem')}); "
+                              f"funcionários estimados: {eco.get('funcionarios_estimado')}. "
+                              f"Indício de inexequibilidade/incapacidade — pedir diligência."),
+                "empresas": [emp.get("cnpj", "")],
+            })
+            score += PESOS["capacidade_incompativel"]
+        # Regra 14: declarou ME/EPP mas porte estimado é MÉDIO/GRANDE.
+        decl = str(emp.get("me_epp_declarado", "")).upper() in ("S", "SIM", "TRUE", "1")
+        if decl and (eco.get("porte_estimado") or "").upper() in ("MEDIO", "GRANDE"):
+            alertas.append({
+                "tipo": "porte_estimado_vs_declarado",
+                "peso": PESOS["porte_estimado_vs_declarado"],
+                "descricao": (f"{nome}: declarou ME/EPP, mas porte estimado é "
+                              f"{eco.get('porte_estimado')} (faturamento estimado R$ {fat or 0:,.0f}). "
+                              f"Diligência sobre o enquadramento da LC 123/2006."),
+                "empresas": [emp.get("cnpj", "")],
+            })
+            score += PESOS["porte_estimado_vs_declarado"]
+        # Regra 15: dívida ativa com a União (regularidade fiscal).
+        if (eco.get("divida_uniao_total") or 0) > 0:
+            alertas.append({
+                "tipo": "divida_uniao",
+                "peso": PESOS["divida_uniao"],
+                "descricao": (f"{nome}: dívida ativa com a União de R$ {eco['divida_uniao_total']:,.2f} "
+                              f"(desde {eco.get('divida_uniao_desde')}). Conferir CND federal na habilitação."),
+                "empresas": [emp.get("cnpj", "")],
+            })
+            score += PESOS["divida_uniao"]
 
     # Regra 12: Conexão indireta entre licitantes via rede profunda — caminhos de
     # 6+ saltos (licitante→sócio→empresa→sócio→empresa→sócio→licitante), que só a

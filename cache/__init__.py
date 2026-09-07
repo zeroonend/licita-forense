@@ -64,6 +64,28 @@ def _requisicao_com_retry(fazer):
     return r
 
 
+def http_post_json(url: str, corpo: dict = None, headers: dict = None,
+                   headers_extra: dict = None, timeout: int = 60):
+    """
+    POST com corpo JSON e headers (Authorization etc.) fora da chave/trilha.
+    Retorna (json, status_code, headers_resposta). `headers_extra` entram na
+    chave de cache (ex.: X-Estimate-Only muda a resposta).
+    """
+    def _chamar():
+        h = {**(headers or {}), **(headers_extra or {})}
+        r = _requisicao_com_retry(lambda: httpx.post(url, headers=h, json=corpo or {}, timeout=timeout))
+        try:
+            payload = r.json()
+        except Exception:
+            payload = None
+        return {"status": r.status_code, "json": payload,
+                "headers": {k.lower(): v for k, v in r.headers.items() if k.lower().startswith("x-")}}
+
+    res = executar("http_post_json", {"url": url, "corpo": corpo or {}, "extra": headers_extra or {}},
+                   _chamar, rotulo=f"POST {url}")
+    return res["json"], res["status"], res.get("headers", {})
+
+
 class ReplayMiss(RuntimeError):
     """Chamada externa exigida em replay mas ausente no store."""
 
