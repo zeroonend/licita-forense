@@ -435,8 +435,17 @@ def investigar_socios(dados_empresas: list, conn=None, somente_gratis: bool = Fa
 
 # Tetos absolutos da expansão recursiva (proteção contra explosão combinatória,
 # além do orçamento de consultas pagas — BrasilAPI é grátis mas não é infinita).
-MAX_EMPRESAS_REDE = 500
+MAX_EMPRESAS_REDE = 2000     # nós no grafo (fichas só para as priorizadas)
 MAX_PESSOAS_REDE = 800
+# Expansão dirigida de EMPRESAS: por nível, só as N externas mais promissoras
+# ganham ficha (QSA) e viram fronteira do próximo nível. Prioridade: liga 2+
+# licitantes, trazida por sócio com controle/ingresso recente, pequena e
+# recente (após a ficha), mesma UF do certame.
+MAX_FRONTEIRA_NIVEL = 80
+# Uma mesma pessoa não ocupa mais que isto na fronteira (senão a administradora
+# de 158 SCPs enche as vagas com clones e a externa que liga dois licitantes
+# fica de fora).
+MAX_FRONTEIRA_POR_PESSOA = 5
 # QSA acima disto (cooperativas/pooling médico com 70-180 sócios) é baixo sinal:
 # não vale gastar reversa em cada sócio; a empresa continua no grafo pelo elo.
 MAX_QSA_EXPANSAO = 30
@@ -471,7 +480,7 @@ def _prioridade_socio(socio: dict, tamanho_qsa: int) -> int:
         from datetime import date
         meses = (date.today().year - d.year) * 12 + (date.today().month - d.month)
         if meses <= INGRESSO_RECENTE_MESES:
-            pts += 2
+            pts += 4   # troca de controle às vésperas do certame é o sinal mais forte visto
     if tamanho_qsa > MAX_QSA_EXPANSAO and pts == 0:
         pts -= 5   # cotista de pooling médico sem controle nem ingresso recente: baixo sinal
     return pts
@@ -492,6 +501,56 @@ def _parse_data_iso(valor):
         return date(int(a), int(m), int(d))
     except (ValueError, TypeError):
         return None
+
+
+def _prioridade_empresa(raiz: str, pessoas: dict, raizes_licitantes: dict,
+                        empresas_nome: dict = None) -> int:
+    """
+    Pontua uma empresa externa ANTES da ficha, só com o que a rede já sabe:
+    quantos licitantes distintos chegam nela e por quem (pessoa com controle /
+    ingresso recente vale mais que cotista). Sócia-PJ direta de licitante
+    (holding) entra com bônus — é onde grupo econômico se esconde.
+    """
+    licitantes = set()
+    pts = 0
+    if _eh_scp(empresas_nome.get(raiz, "") if empresas_nome else ""):
+        pts -= 6           # SCP: veículo de um plantonista, não elo de grupo
+    for p in pessoas.values():
+        if raiz not in p["empresas"]:
+            continue
+        lic = [r for r in p["empresas"] if r in raizes_licitantes]
+        licitantes.update(lic)
+        if p.get("pj") and lic:
+            pts += 4           # holding/PJ sócia direta de licitante
+        pts += max(0, p.get("prioridade", 0))
+    if len(licitantes) >= 2:
+        pts += 10 * len(licitantes)   # já conecta licitantes: prioridade máxima
+    return pts
+
+
+def _selecionar_fronteira(empresas_novas: list, pessoas: dict, raizes_licitantes: dict,
+                          empresas: dict) -> list:
+    """Ordena por prioridade e aplica a cota por pessoa de origem."""
+    nomes = {r: (empresas.get(r) or {}).get("razao_social", "") for r in empresas_novas}
+    ordem = sorted(empresas_novas,
+                   key=lambda r: _prioridade_empresa(r, pessoas, raizes_licitantes, nomes),
+                   reverse=True)
+    origem = {}   # raiz → chaves das pessoas que a trouxeram
+    for chave, p in pessoas.items():
+        for r in p["empresas"]:
+            if r in nomes:
+                origem.setdefault(r, []).append(chave)
+    usado = {}
+    escolhidas, resto = [], []
+    for r in ordem:
+        donos = origem.get(r, [])
+        if donos and all(usado.get(c, 0) >= MAX_FRONTEIRA_POR_PESSOA for c in donos):
+            resto.append(r)
+            continue
+        for c in donos:
+            usado[c] = usado.get(c, 0) + 1
+        escolhidas.append(r)
+    return escolhidas + resto
 
 
 def _selecionar_socios(qsa: list) -> list:
@@ -661,7 +720,12 @@ def expandir_rede(dados_empresas: list, profundidade: int, orcamento: int = 120,
         #    mais um nível de pessoas, o artefato expõe `rede_profunda.empresas`
         #    e o usuário espera razão social/QSA reais até a profundidade pedida
         #    (antes: nível == profundidade ficava com fonte/qsa nulos).
-        for raiz in empresas_novas:
+        empresas_novas = _selecionar_fronteira(empresas_novas, pessoas, raizes_licitantes, empresas)
+        if len(empresas_novas) > MAX_FRONTEIRA_NIVEL:
+            print(f"      [nível {nivel}: {len(empresas_novas)} empresas externas — ficha só "
+                  f"nas {MAX_FRONTEIRA_NIVEL} mais promissoras (ligam licitantes / "
+                  f"trazidas por sócio com controle); as demais ficam no grafo sem QSA]")
+        for raiz in empresas_novas[:MAX_FRONTEIRA_NIVEL]:
             info = empresas[raiz]
             try:
                 dados, do_cache = _cnpj_com_cache(conn, info["cnpj"],

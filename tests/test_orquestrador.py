@@ -421,3 +421,44 @@ def test_prioridade_socio():
     assert om._prioridade_socio({"qualificacao": "Sócio-Administrador"}, 2) == 5
     assert om._prioridade_socio({"qualificacao": "Sócio"}, 200) == -5
     assert om._prioridade_socio({"qualificacao": "Sócio Ostensivo"}, 200) == 3
+
+
+def test_fronteira_prioriza_empresa_que_liga_dois_licitantes(monkeypatch):
+    # Nível 1 descobre 3 externas; só MAX_FRONTEIRA_NIVEL=1 ganha ficha — deve
+    # ser a que conecta ALFA e BETA, não a que só um cotista trouxe.
+    fichas = []
+    monkeypatch.setattr(om, "MAX_FRONTEIRA_NIVEL", 1)
+    monkeypatch.setattr(om, "PAUSA_REVERSA", 0)
+    reversa = {"A1": [{"cnpj": "77777777", "razao_social": "PONTE"}, {"cnpj": "55555555", "razao_social": "SO A"}],
+               "B1": [{"cnpj": "77777777", "razao_social": "PONTE"}, {"cnpj": "66666666", "razao_social": "SO B"}]}
+    monkeypatch.setattr(om, "buscar_empresas_do_socio",
+                        lambda nome, cpf_parcial=None: reversa.get(nome, []))
+    monkeypatch.setattr(om, "_cnpj_com_cache",
+                        lambda conn, cnpj, razao, preferir_gratis=False, somente_gratis=False:
+                        (fichas.append(cnpj) or {"razao_social": razao, "fonte": "brasilapi", "qsa": []}, False))
+    dados = [
+        {"cnpj": "11111111000111", "razao_social": "ALFA", "qsa": [{"nome_socio": "A1", "cpf_cnpj_socio": "***1**", "qualificacao": "Sócio"}]},
+        {"cnpj": "22222222000122", "razao_social": "BETA", "qsa": [{"nome_socio": "B1", "cpf_cnpj_socio": "***2**", "qualificacao": "Sócio"}]},
+    ]
+    rede = om.expandir_rede(dados, profundidade=2, orcamento=50)
+    assert fichas == ["77777777000177"] or fichas[0].startswith("77777777")
+    assert "55555555" in rede["empresas"] and rede["empresas"]["55555555"]["qsa"] is None
+
+
+def test_fronteira_cota_por_pessoa_e_scp_por_ultimo():
+    # Uma administradora com 8 SCPs não pode ocupar a fronteira inteira; a
+    # externa trazida por outra pessoa entra antes do 6º clone.
+    pessoas = {"adm": {"nome": "ADM", "nivel": 1, "prioridade": 3,
+                       "empresas": {"11111111": "Sócio-Administrador",
+                                    **{f"5000000{i}": "Administrador" for i in range(8)}}},
+               "cot": {"nome": "COT", "nivel": 1, "prioridade": 0,
+                       "empresas": {"22222222": "Sócio", "60000000": "Sócio"}}}
+    empresas = {f"5000000{i}": {"razao_social": f"X SERVICOS SCP {i}"} for i in range(8)}
+    empresas["60000000"] = {"razao_social": "CLINICA NORMAL LTDA"}
+    raizes = {"11111111": {}, "22222222": {}}
+    ordem = om._selecionar_fronteira(list(empresas), pessoas, raizes, empresas)
+    assert ordem[0] == "60000000"                      # SCP penalizada, normal vai primeiro
+    assert ordem.index("60000000") < om.MAX_FRONTEIRA_POR_PESSOA + 1
+    # os 8 clones: só MAX_FRONTEIRA_POR_PESSOA ficam antes do "resto"
+    escolhidas_scp = [r for r in ordem[:om.MAX_FRONTEIRA_POR_PESSOA + 1] if r.startswith("5")]
+    assert len(escolhidas_scp) == om.MAX_FRONTEIRA_POR_PESSOA
